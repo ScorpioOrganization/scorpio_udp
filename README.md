@@ -12,7 +12,7 @@ The Rust version of ScorpioUdp: messages over UDP or a radio modem, in streams w
     ./scripts/check.sh
 
 runs format, lints, tests and proofs in Docker. Proven code is inside `verus! { }`. `ensures` says what holds
-for every input.
+for every input. `docs/coverage.md` explains the report about which code is covered by tests and which by proofs.
 
 `scorpio_udp_ffi` is the C and C++ interface, see `docs/bindings.md`. It is also a ROS 2 package, see `docs/packaging.md`.
 
