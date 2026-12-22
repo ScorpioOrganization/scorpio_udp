@@ -187,6 +187,21 @@ TEST(Connections, MessagesCanBeReadAsLongAsTheEndIsKept) {
   expect_freed(pair.server);
 }
 
+TEST(Connections, StatisticsCountWhatWasSentAndReceived) {
+  Pair pair;
+  ASSERT_NO_FATAL_FAILURE(pair.open(1, Qos::ReliableOrdered));
+  pair.client.send(pair.from_client, 1, Bytes(5000, 7));
+  EXPECT_EQ(pair.server.receive(pair.from_server, 1), Bytes(5000, 7));
+  const auto sender = pair.client.endpoint.statistics(pair.from_client);
+  const auto receiver = pair.server.endpoint.statistics(pair.from_server);
+  ASSERT_TRUE(sender && receiver);
+  EXPECT_GT(sender->sent, 4u);
+  EXPECT_GT(sender->sent_bytes, 5000u);
+  EXPECT_GT(receiver->received_bytes, 5000u);
+  EXPECT_GT(receiver->received, 4u);
+  EXPECT_FALSE(pair.client.endpoint.statistics(ConnectionId{ 12345 }));
+}
+
 TEST(Connections, ThePeersLearnThatAnEndpointIsGone) {
   for (int round = 0; round < 20; ++round) {
     std::optional<Pair> pair(std::in_place);

@@ -137,6 +137,9 @@ fn the_structs_of_the_header_are_those_of_the_code() {
         sudp_event {
             kind, qos, connection, unconfirmed, end, cause, reason, address, stream, awaited
         }
+        sudp_statistics {
+            round_trip_us, variation_us, sent, sent_bytes, acknowledged, lost, received, received_bytes, missing
+        }
         sudp_message { data, size, capacity }
     }
     program += "return 0;\n}\n";
@@ -265,6 +268,7 @@ fn calls() -> Vec<Call> {
         call!(sudp_error, [0; 10].as_mut_ptr(), 10),
         call!(sudp_connection_count, &mut 0),
         call!(sudp_dropped_datagrams, &mut 0),
+        call!(sudp_connection_statistics, 1, &mut zeroed()),
         call!(sudp_next_event, 0, &mut zeroed()),
         call!(sudp_connect, &local(9)),
         call!(sudp_cancel, &local(9)),
@@ -440,6 +444,8 @@ fn null_is_refused_everywhere() {
         assert_eq!(sudp_error(e, null_mut(), 5), SUDP_INVALID);
         assert_eq!(sudp_connection_count(e, null_mut()), SUDP_INVALID);
         assert_eq!(sudp_dropped_datagrams(e, null_mut()), SUDP_INVALID);
+        assert_eq!(sudp_connection_statistics(e, 1, null_mut()), SUDP_INVALID);
+        assert_eq!(sudp_connection_statistics(e, 1, &mut zeroed()), SUDP_NOT_CONNECTED);
         assert_eq!(sudp_next_event(e, 0, null_mut()), SUDP_INVALID);
         assert_eq!(sudp_connect(e, null()), SUDP_INVALID);
         assert_eq!(sudp_cancel(e, null()), SUDP_INVALID);
@@ -529,4 +535,26 @@ fn a_wait_lasts_as_long_as_asked() {
         assert!(took >= Duration::from_millis(ms as u64) && took < Duration::from_secs(5), "{took:?}");
     }
     unsafe { sudp_free(e) };
+}
+
+#[test]
+fn every_number_of_the_statistics_gets_to_its_place() {
+    let mut s = scorpio_udp::endpoint::Statistics {
+        round_trip: Some(1),
+        variation: 2,
+        sent: 3,
+        sent_bytes: 4,
+        acknowledged: 5,
+        lost: 6,
+        received: 7,
+        received_bytes: 8,
+        missing: 9,
+    };
+    let c = statistics_to_c(&s);
+    assert_eq!([c.round_trip_us, c.variation_us, c.sent, c.sent_bytes, c.acknowledged, c.lost], [1, 2, 3, 4, 5, 6]);
+    assert_eq!([c.received, c.received_bytes, c.missing], [7, 8, 9]);
+    s.round_trip = Some(0);
+    assert_eq!(statistics_to_c(&s).round_trip_us, 1);
+    s.round_trip = None;
+    assert_eq!(statistics_to_c(&s).round_trip_us, 0);
 }

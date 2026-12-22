@@ -51,6 +51,11 @@ impl RoundTrip {
         self.smoothed
     }
 
+    /// The smoothed round trip time and how much it varies, `None` before the first sample.
+    pub fn estimate(&self) -> Option<(u64, u64)> {
+        if self.measured { Some((self.smoothed, self.variation)) } else { None }
+    }
+
     /// A packet was acknowledged at `now` after `time`, and the peer says that it waited `delay` of it.
     #[allow(clippy::manual_abs_diff)]
     pub fn sample(&mut self, now: u64, time: u64, delay: u64)
@@ -156,7 +161,9 @@ mod tests {
         let mut r = RoundTrip::new(100_000);
         assert_eq!((r.smoothed(), r.probe_delay(25_000)), (100_000, 325_000));
         assert_eq!(r.loss_delay(), 112_500);
+        assert_eq!(r.estimate(), None);
         r.sample(0, 8_000, 5_000);
+        assert_eq!(r.estimate(), Some((8_000, 4_000)));
         assert_eq!((r.smoothed(), r.probe_delay(0), r.loss_delay()), (8_000, 24_000, 9_000));
     }
 

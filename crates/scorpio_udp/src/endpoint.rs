@@ -27,7 +27,7 @@ use crate::transport::{RecvBatch, Transmit, Transport};
 use crate::udp::canonical;
 
 pub use scorpio_udp_core::connection::Cause;
-pub use scorpio_udp_core::endpoint::{Config, ConnectionId, StreamConfig, StreamError, StreamEvent};
+pub use scorpio_udp_core::endpoint::{Config, ConnectionId, Statistics, StreamConfig, StreamError, StreamEvent};
 pub use scorpio_udp_core::scheduler::Level;
 pub use scorpio_udp_core::send::{Payload, SendError};
 pub use scorpio_udp_core::session::Ended;
@@ -388,6 +388,12 @@ impl Endpoint {
     /// Datagrams that made no sense and were dropped.
     pub fn dropped(&self) -> u64 {
         self.owner.0.lock().core.dropped()
+    }
+
+    /// Round trip time, packets and bytes of a connection since it began, also after its end. `None` when it was
+    /// released.
+    pub fn statistics(&self, connection: ConnectionId) -> Option<Statistics> {
+        self.owner.0.lock().core.statistics(connection)
     }
 
     /// The error of the transport that ended everything. [`Events::next`] gives `None` then.

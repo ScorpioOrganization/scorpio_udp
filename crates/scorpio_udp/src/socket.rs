@@ -17,7 +17,7 @@ use tokio::sync::Notify;
 
 use crate::endpoint::{
     drive, Cause, Config, ConnectionId, Ended, Event, Level, Owner, Payload, Qos, Reason, SendError, Shared, State,
-    StreamConfig, StreamError, StreamEvent,
+    Statistics, StreamConfig, StreamError, StreamEvent,
 };
 use crate::transport::Transport;
 use crate::udp::canonical;
@@ -450,6 +450,11 @@ impl Connection {
     /// The address of the peer.
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// Round trip time, packets and bytes since the connection began, also after its end.
+    pub fn statistics(&self) -> Statistics {
+        self.owner.0.lock().core.statistics(self.id).unwrap_or_default()
     }
 
     /// Adds a stream that has a [`Stream`] from now on.

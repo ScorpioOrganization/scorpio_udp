@@ -64,6 +64,33 @@ pub enum StreamError {
     NothingWaits,
 }
 
+/// What a connection did since it began.
+///
+/// The share of its packets that get lost is `lost / (lost + acknowledged)`, and for those of the peer it is
+/// `missing / (missing + received)`. For the last seconds take the differences between two moments.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Statistics {
+    /// The smoothed round trip time in microseconds, `None` before the first one was measured.
+    pub round_trip: Option<u64>,
+    /// How much the round trip time varies, in microseconds.
+    pub variation: u64,
+    /// Packets to the peer, also those that get lost, and their bytes. The headers of UDP and IP do not count.
+    pub sent: u64,
+    /// See `sent`.
+    pub sent_bytes: u64,
+    /// Packets that arrived at the peer. Those that carry only acknowledgements do not count.
+    pub acknowledged: u64,
+    /// Packets that were given up. A few of them may only have been late. Those that carry only acknowledgements do not
+    /// count.
+    pub lost: u64,
+    /// Packets of the peer. One that comes twice counts once.
+    pub received: u64,
+    /// The bytes of everything that came from the peer.
+    pub received_bytes: u64,
+    /// Packets of the peer that did not arrive although a later one did. It falls when one was only late.
+    pub missing: u64,
+}
+
 /// A frame that an acknowledgement or a loss is about.
 #[derive(Clone, Copy, Debug)]
 struct Record {
@@ -147,6 +174,8 @@ pub struct Session {
     /// When a limit lets the next packet go.
     wake: Option<u64>,
     events: VecDeque<(u16, StreamEvent)>,
+    /// Without what [`Session::statistics`] adds.
+    counts: Statistics,
     /// The end, until the caller asks for it.
     ended: Option<Cause>,
     tallies: Ghost<Tallies>,
@@ -386,6 +415,10 @@ impl Session {
             timer: None,
             wake: None,
             events: VecDeque::new(),
+            counts: Statistics {
+                round_trip: None, variation: 0, sent: 0, sent_bytes: 0, acknowledged: 0, lost: 0, received: 0,
+                received_bytes: 0, missing: 0,
+            },
             ended: None,
             tallies: Ghost(Tallies { busy: Set::empty(), loud: Set::empty(), waits: Set::empty() }),
             late: Ghost(0),
@@ -410,6 +443,16 @@ impl Session {
         ensures final(self).wf(),
     {
         self.ended.take()
+    }
+
+    /// What happened since the start. It stays after the end.
+    pub fn statistics(&self) -> Statistics
+        requires self.wf(),
+    {
+        let (round_trip, variation) = match self.rtt.estimate() { Some((r, v)) => (Some(r), v), None => (None, 0) };
+        // The peer counts its packets from 0.
+        let missing = self.received.expected().saturating_sub(self.counts.received);
+        Statistics { round_trip, variation, missing, ..self.counts }
     }
 
     /// New streams and messages are welcome.
@@ -605,8 +648,8 @@ impl Session {
         }
     }
 
-    /// A DATA packet with the tag of this side.
-    pub fn receive(&mut self, now: u64, pn: u32, frames: Frames<'_>)
+    /// A DATA packet of `size` bytes with the tag of this side.
+    pub fn receive(&mut self, now: u64, pn: u32, frames: Frames<'_>, size: usize)
         requires old(self).wf(),
         ensures final(self).wf(),
     {
@@ -617,6 +660,7 @@ impl Session {
             }
             return;
         }
+        self.counts.received_bytes = self.counts.received_bytes.saturating_add(size as u64);
         let Some(pn) = restore(self.received.expected(), pn) else {
             self.end(now, Cause::ProtocolError);
             return;
@@ -649,6 +693,7 @@ impl Session {
         }
         // P20: only now, after every frame was handled.
         self.received.record(now, pn, asks);
+        self.counts.received = self.counts.received.saturating_add(1);
         self.check_drained(now);
     }
 
@@ -717,6 +762,7 @@ impl Session {
             // The path works, so a probe that waited for the rate limit is not needed.
             self.probes = 0;
             if p.asks {
+                self.counts.acknowledged = self.counts.acknowledged.saturating_add(1);
                 self.window.acknowledged(now, p.sent_at, in_flight, self.rtt.is_queued());
             }
             if let Some(largest) = p.ack {
@@ -755,6 +801,7 @@ impl Session {
         {
             let p = &lost[i];
             if p.asks {
+                self.counts.lost = self.counts.lost.saturating_add(1);
                 self.window.lost(now, p.sent_at, self.rtt.is_queued());
             }
             let mut k = 0;
@@ -862,6 +909,7 @@ impl Session {
         ensures final(self).wf(), r.0,
     {
         self.flying = self.flying.saturating_add(draft.records.len());
+        self.count_sent(before, packet.len());
         if draft.ack.is_some() {
             self.received.answered();
         }
@@ -881,6 +929,17 @@ impl Session {
         (true, packet)
     }
 
+    /// A packet leaves that made the buffer grow from `before` to `after` bytes.
+    fn count_sent(&mut self, before: usize, after: usize)
+        requires old(self).wf(),
+        ensures final(self).wf(), final(self).same_but_counts(*old(self)),
+    {
+        self.counts.sent = self.counts.sent.saturating_add(1);
+        self.counts.sent_bytes = self.counts.sent_bytes.saturating_add(after.saturating_sub(before) as u64);
+    }
+
+    spec fn same_but_counts(self, o: Self) -> bool { self == (Session { counts: self.counts, ..o }) }
+
     fn send_close(&mut self, now: u64, reason: Reason, buffer: Vec<u8>) -> (r: (bool, Vec<u8>))
         requires old(self).wf(),
         ensures final(self).wf(), !r.0 ==> r.1@ == buffer@,
@@ -889,12 +948,14 @@ impl Session {
             // The handshake allows neither.
             return (false, buffer);
         }
+        let before = buffer.len();
         let Some(mut writer) = DataWriter::new(buffer, self.datagram, self.peer_tag, to_wire(self.history.next())) else {
             return (false, Vec::new());
         };
         let _ = writer.push(&Frame::Close { reason });
         match writer.finish() {
             Ok(b) => {
+                self.count_sent(before, b.len());
                 self.history.sent(now, false, None, Vec::new());
                 (true, b)
             }

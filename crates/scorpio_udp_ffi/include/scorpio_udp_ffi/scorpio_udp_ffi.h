@@ -331,6 +331,31 @@ sudp_status sudp_abort(sudp_endpoint * endpoint, uint64_t connection);
  * sudp_free frees it. */
 sudp_status sudp_release(sudp_endpoint * endpoint, uint64_t connection);
 
+/* What a connection did since it began. The share of its packets that get lost is lost / (lost + acknowledged), and for
+ * those of the peer it is missing / (missing + received). For the last seconds take the differences between two calls. */
+typedef struct {
+  /* The smoothed round trip time, 0 before the first one was measured. */
+  uint64_t round_trip_us;
+  /* How much the round trip time varies. */
+  uint64_t variation_us;
+  /* Packets to the peer, also those that get lost, and their bytes. The headers of UDP and IP do not count. */
+  uint64_t sent;
+  uint64_t sent_bytes;
+  /* Packets that arrived at the peer, and those that were given up, of which a few may only have been late. Packets that
+   * carry only acknowledgements do not count in both. */
+  uint64_t acknowledged;
+  uint64_t lost;
+  /* Packets of the peer, where one that comes twice counts once, and the bytes of all of them. */
+  uint64_t received;
+  uint64_t received_bytes;
+  /* Packets of the peer that did not arrive although a later one did. It falls when one was only late. */
+  uint64_t missing;
+} sudp_statistics;
+
+/* Also after the end of the connection. SUDP_NOT_CONNECTED if there is none, or it was released. */
+sudp_status sudp_connection_statistics(
+  const sudp_endpoint * endpoint, uint64_t connection, sudp_statistics * statistics);
+
 /* ---- Streams ---- */
 
 /* Opens a stream, or joins the peer if it asked for the same number and mode. The answer is SUDP_EVENT_STREAM_OPENED or

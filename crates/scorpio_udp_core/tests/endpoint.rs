@@ -777,3 +777,70 @@ fn only_the_first_ack_of_a_packet_counts() {
         assert_eq!(end_of(&mut net, 0), end);
     }
 }
+
+#[test]
+fn statistics_tell_what_happened_on_the_link() {
+    let (mut net, a, b) = Net::pair(31, &Config::default());
+    open(&mut net, (a, b), 1, Qos::ReliableOrdered, &StreamConfig::default());
+    net.run(SECOND);
+    let bytes = |net: &Net, from: u8| net.log.iter().filter(|p| p.1 == from).map(|p| p.3.len() as u64).sum::<u64>();
+    let packets = |net: &Net, from: u8| net.log.iter().filter(|p| p.1 == from).count() as u64;
+    let read = |net: &Net| (net.side[0].statistics(a).unwrap(), net.side[1].statistics(b).unwrap());
+    let (x, y) = read(&net);
+    assert_eq!((x.lost, y.lost, x.missing, y.missing), (0, 0, 0, 0), "{x:?} {y:?}");
+    assert_eq!((x.sent, y.sent), (y.received, x.received));
+    assert_eq!((x.sent_bytes, y.sent_bytes), (y.received_bytes, x.received_bytes));
+    let start = (bytes(&net, 0), packets(&net, 0), bytes(&net, 1), packets(&net, 1));
+
+    net.link = Link { loss: 20, twice: 10, way: 20 * MS, ..Link::GOOD };
+    for n in 0..300 {
+        net.side[0].send(net.now, a, 1, Arc::new(message(n, 3000))).unwrap();
+        assert_eq!(receive(&mut net, 1, b, 1), message(n, 3000));
+    }
+    let (p, q) = read(&net);
+    assert_eq!((p.sent - x.sent, p.sent_bytes - x.sent_bytes), (packets(&net, 0) - start.1, bytes(&net, 0) - start.0));
+    assert_eq!((q.sent - y.sent, q.sent_bytes - y.sent_bytes), (packets(&net, 1) - start.3, bytes(&net, 1) - start.2));
+    let share = |bad: u64, good: u64| bad as f64 / (bad + good) as f64;
+    for (what, loss) in [
+        ("lost", share(p.lost, p.acknowledged)),
+        ("missing", share(q.missing, q.received)),
+        ("missing on the way back", share(p.missing, p.received)),
+    ] {
+        assert!((0.15..0.25).contains(&loss), "{what}: {loss}");
+    }
+    let time = p.round_trip.unwrap();
+    assert!((40 * MS..70 * MS).contains(&time), "{time}");
+}
+
+#[test]
+fn statistics_live_as_long_as_the_connection_is_held() {
+    let (mut net, a, _) = Net::pair(32, &Config::default());
+    net.run(SECOND);
+    let before = net.side[0].statistics(a).unwrap();
+    assert!(before.sent > 0 && before.round_trip.is_some());
+    assert_eq!(net.side[0].statistics(ConnectionId(a.0 + 99)), None);
+    net.side[0].abort(net.now, a);
+    net.settle();
+    let after = net.side[0].statistics(a).unwrap();
+    assert_eq!(after.sent, before.sent + 1, "the CLOSE");
+    assert_eq!(after.round_trip, before.round_trip);
+    net.side[0].release(net.now, a);
+    net.run(60 * SECOND);
+    assert_eq!(net.side[0].statistics(a), None);
+}
+
+#[test]
+fn a_late_packet_is_not_missing_any_more() {
+    let (mut net, a, b) = Net::pair(33, &Config::default());
+    open(&mut net, (a, b), 1, Qos::ReliableOrdered, &StreamConfig::default());
+    net.link = Link { more: 30 * MS, ..Link::GOOD };
+    for n in 0..100 {
+        net.side[0].send(net.now, a, 1, Arc::new(message(n, 3000))).unwrap();
+        net.run(MS);
+    }
+    let missing = net.side[1].statistics(b).unwrap().missing;
+    assert!(missing > 0);
+    net.link = Link::GOOD;
+    net.run(3 * SECOND);
+    assert_eq!(net.side[1].statistics(b).unwrap().missing, 0);
+}
