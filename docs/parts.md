@@ -35,6 +35,19 @@ The parts are built separately. This page says who owns what. It is a proposal t
 stream number, epoch, and what it was (OPEN, REFUSE, FIN, DONE, RESET, WINDOW, or seq and length of a fragment).
 `connection` passes "acknowledged" and "lost" for these records to `stream` or `send`.
 
+**`send` and `receive`.** One of each for a live stream:
+- `send.ready()` is what the stream offers to the scheduler. `send.next()` gives the fragment, and `send.sent(seq)`
+  says that it is in a packet. Nothing else may happen to the stream between the two. `acked(seq)` and `lost(seq)` come from the records of `history`. For a probe, `again(seq)`
+  gives a fragment once more. `on_limit` is a WINDOW frame, `confirm_all` a DONE, `last()` is `final` for the FIN.
+- `receive.fragment(..)` and `receive.fin(..)` take the frames, `receive.next()` goes to the application, `finished()`
+  says that DONE can go out. The WINDOW limit is `untaken()` plus the window. Only best-effort streams have a
+  `deadline()`.
+- An error of `receive` means that the stream ends with ProtocolError.
+- `delivery_check` proves for both together that each message comes out as it went in, RELIABLE_ORDERED without a gap.
+  A finished receiver has every accepted message in the two modes that lose nothing, and the newest one in
+  RELIABLE_LATEST_ONLY.
+- Not proven, only tested: `fragment` never blames a correct peer (P18).
+
 **`stream`.** It keeps a control frame *wanted* until it is acknowledged:
 - `wanted(&self) -> Option<Frame>`: the next control frame to send. `sent(frame)`, `acknowledged(kind, epoch)` and
   `lost(kind, epoch)` tell it what became of it.

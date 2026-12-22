@@ -12,14 +12,19 @@ extern crate alloc;
 
 pub mod acks;
 pub mod congestion;
+#[cfg(verus_only)]
+mod delivery_check;
 pub mod fragment;
 pub mod history;
 pub mod reassembly;
 #[cfg(verus_only)]
 mod reassembly_check;
+pub mod receive;
 pub mod rtt;
 pub mod scheduler;
 #[cfg(verus_only)]
 mod scheduler_check;
+pub mod send;
 pub mod seq;
+mod waiting;
 pub mod wire;
