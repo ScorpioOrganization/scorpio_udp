@@ -837,3 +837,21 @@ async fn batches_are_as_large_as_the_transport_allows_and_not_larger() {
         assert!(in_full * 10 > packets * 8, "{in_full} of {packets}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn statistics_follow_the_connection() {
+    let net = MemoryNetwork::new(40);
+    net.set_faults(Faults { delay: 10 * MS, ..Faults::default() });
+    let (mut a, mut b) = pair(&net, &Config::default()).await;
+    open(&mut a, &mut b, Qos::ReliableOrdered, &StreamConfig::default()).await;
+    a.send(message(0, 100_000)).unwrap();
+    assert_eq!(b.recv().await, message(0, 100_000));
+    sleep(SECOND).await;
+    let (x, y) = (a.endpoint.statistics(a.connection).unwrap(), b.endpoint.statistics(b.connection).unwrap());
+    assert!(x.sent_bytes > 100_000 && x.sent_bytes == y.received_bytes, "{x:?} {y:?}");
+    assert_eq!((x.sent, x.lost, y.missing), (y.received, 0, 0));
+    assert!((20_000..30_000).contains(&x.round_trip.unwrap()), "{x:?}");
+    a.endpoint.release(a.connection);
+    sleep(MINUTE).await;
+    assert_eq!(a.endpoint.statistics(a.connection), None);
+}

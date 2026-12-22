@@ -7,7 +7,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::num::NonZeroU64;
 
 use scorpio_udp::endpoint::{
-    Cause, Config, End, Ended, Event, Level, Params, Qos, Reason, SendError, StreamConfig, StreamError, StreamEvent,
+    Cause, Config, End, Ended, Event, Level, Params, Qos, Reason, SendError, Statistics, StreamConfig, StreamError,
+    StreamEvent,
 };
 use scorpio_udp::udp::UdpConfig;
 
@@ -148,10 +149,43 @@ pub struct sudp_event {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct sudp_statistics {
+    pub round_trip_us: u64,
+    pub variation_us: u64,
+    pub sent: u64,
+    pub sent_bytes: u64,
+    pub acknowledged: u64,
+    pub lost: u64,
+    pub received: u64,
+    pub received_bytes: u64,
+    pub missing: u64,
+}
+
+#[repr(C)]
 pub struct sudp_message {
     pub data: *mut u8,
     pub size: usize,
     pub capacity: usize,
+}
+
+pub(crate) fn statistics_to_c(s: &Statistics) -> sudp_statistics {
+    let Statistics { round_trip, variation, sent, sent_bytes, acknowledged, lost, received, received_bytes, missing } =
+        *s;
+    // One of 0 was measured on a very short way and must not look like none.
+    let round_trip_us = round_trip.map_or(0, |r| r.max(1));
+    let variation_us = variation;
+    sudp_statistics {
+        round_trip_us,
+        variation_us,
+        sent,
+        sent_bytes,
+        acknowledged,
+        lost,
+        received,
+        received_bytes,
+        missing,
+    }
 }
 
 pub(crate) fn address_to_c(address: SocketAddr) -> sudp_address {

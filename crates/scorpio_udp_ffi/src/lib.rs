@@ -287,6 +287,21 @@ pub unsafe extern "C" fn sudp_dropped_datagrams(endpoint: *const sudp_endpoint, 
     unsafe { ask(endpoint, count, |e| Ok(e.endpoint.dropped())) }
 }
 
+/// See the header.
+#[no_mangle]
+pub unsafe extern "C" fn sudp_connection_statistics(
+    endpoint: *const sudp_endpoint,
+    connection: u64,
+    statistics: *mut sudp_statistics,
+) -> sudp_status {
+    unsafe {
+        ask(endpoint, statistics, |e| {
+            let found = e.endpoint.statistics(ConnectionId(connection));
+            found.map(|s| statistics_to_c(&s)).ok_or(SUDP_NOT_CONNECTED)
+        })
+    }
+}
+
 // ---- Events ----
 
 /// See the header.

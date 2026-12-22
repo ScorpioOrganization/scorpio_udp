@@ -36,6 +36,16 @@ Events go straight from the core to the value that waits for them, so a `Socket`
 - **A message is `Arc<Vec<u8>>`** when it is sent, so one can go to several peers without a copy, and `Vec<u8>` when it
   arrives. No dependency on `bytes`, which converts from a `Vec` without a copy.
 
+## Statistics
+
+`Endpoint::statistics` and `Connection::statistics` give the round trip time of a connection and what it sent, received and
+lost since it began. Both directions can be seen from one side: `lost` are own packets that the peer did not confirm,
+`missing` are gaps in the packet numbers of the peer. Nothing is sent for this.
+
+The numbers only grow, except `missing`. A program that wants the loss or the data rate of the last seconds takes the
+difference between two moments. While nothing gets through there is no loss to see, because a packet counts as lost only
+when a later one arrived.
+
 ## Stress tests
 
 `tests/stress.rs` runs programs that connect, talk in all five modes, leave and crash at random, on a network with loss,

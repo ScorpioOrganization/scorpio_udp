@@ -428,6 +428,16 @@ public:
     return count;
   }
 
+  /* Round trip time, packets and bytes of a connection since it began. The struct is explained in the C header. Nothing
+   * if there is no such connection. */
+  std::optional<sudp_statistics> statistics(ConnectionId connection) const {
+    sudp_statistics statistics{ };
+    if (detail::check(sudp_connection_statistics(raw(), number(connection), &statistics)) != SUDP_OK) {
+      return std::nullopt;
+    }
+    return statistics;
+  }
+
   /* Wants a connection. The answer is Connected, also when there is one already, or ConnectFailed after the
    * connect_timeout_us of the settings, also if the peer said no before. */
   void connect(const Address & address) { detail::check(sudp_connect(raw(), &address.raw())); }

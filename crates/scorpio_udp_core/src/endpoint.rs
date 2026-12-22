@@ -25,7 +25,7 @@ use core::num::NonZeroU64;
 use vstd::prelude::*;
 
 pub use crate::channel::{StreamConfig, StreamEvent};
-pub use crate::session::StreamError;
+pub use crate::session::{Statistics, StreamError};
 
 verus! {
 
@@ -394,6 +394,14 @@ impl<A: Copy + PartialEq> Endpoint<A> {
         self.dropped
     }
 
+    /// What happened on a connection since it began, also after its end. `None` when it was released.
+    pub fn statistics(&self, connection: ConnectionId) -> Option<Statistics>
+        requires self.wf(),
+    {
+        let k = self.find(connection)?;
+        Some(self.held[k].session.statistics())
+    }
+
     // ---- Streams ----
 
     /// Opens stream `number`, or joins the peer if it asked for the same. The answer is an event.
@@ -557,7 +565,7 @@ impl<A: Copy + PartialEq> Endpoint<A> {
                         }
                         match self.find_tag(dst_tag) {
                             Some(k) if self.held[k].address == from => {
-                                self.held[k].session.receive(now, pn, frames);
+                                self.held[k].session.receive(now, pn, frames, bytes.len());
                                 self.collect(k, now);
                                 if self.held[k].released && self.held[k].session.is_forgotten() {
                                     self.held.remove(k);

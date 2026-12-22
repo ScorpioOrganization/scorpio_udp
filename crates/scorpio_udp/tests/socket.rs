@@ -576,3 +576,13 @@ async fn the_error_of_the_transport_ends_everything_and_can_be_read() {
     assert!(x.is_err() && y.is_none());
     assert_eq!(a.error().unwrap().kind(), io::ErrorKind::BrokenPipe);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_has_statistics() {
+    let net = MemoryNetwork::new(30);
+    let (a, b) = pair(&net).await;
+    let (tx, rx) = streams(&a, &b, 1, &StreamConfig::default()).await;
+    tx.send(vec![1; 10_000]).await.unwrap();
+    assert_eq!(rx.recv().await.unwrap().len(), 10_000);
+    assert!(a.statistics().sent_bytes > 10_000 && b.statistics().received_bytes > 10_000);
+}
