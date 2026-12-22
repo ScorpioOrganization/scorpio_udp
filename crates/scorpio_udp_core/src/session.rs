@@ -546,7 +546,7 @@ impl Session {
             // The path works, so a probe that waited for the rate limit is not needed.
             self.probes = 0;
             if p.asks {
-                self.window.acknowledged(p.sent_at, in_flight);
+                self.window.acknowledged(now, p.sent_at, in_flight, self.rtt.is_queued());
             }
             if let Some(largest) = p.ack {
                 self.received.forget_below(largest);
@@ -584,7 +584,7 @@ impl Session {
         {
             let p = &lost[i];
             if p.asks {
-                self.window.lost(now, p.sent_at);
+                self.window.lost(now, p.sent_at, self.rtt.is_queued());
             }
             let mut k = 0;
             while k < p.records.len()

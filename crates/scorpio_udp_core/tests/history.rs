@@ -79,16 +79,34 @@ fn acknowledged_once() {
 }
 
 #[test]
-fn three_later_packets_mean_lost() {
+fn an_overtaken_packet_gets_its_time() {
     let mut s = Side::new();
-    for _ in 0..5 {
+    for _ in 0..10 {
         s.send(0, true);
     }
-    assert_eq!(s.ack(1_000, &[(2, 2)]), Ok((vec![2], vec![])));
-    assert_eq!(s.ack(1_000, &[(3, 3)]), Ok((vec![3], vec![0])));
+    assert_eq!(s.ack(8_000, &[(5, 9)]), Ok((vec![5, 6, 7, 8, 9], vec![])), "many later ones say nothing");
+    assert_eq!(s.deadline(), Some(9_000));
+    // Packet 4 comes late, so the others get 9/8 of its time.
+    assert_eq!(s.ack(8_800, &[(4, 9)]), Ok((vec![4], vec![])));
+    assert_eq!(s.deadline(), Some(9_900));
+    assert_eq!(s.timer(9_900), (Timeout::Nothing, vec![0, 1, 2, 3]));
     // It arrived after all. Nothing happens, the records were given back already.
-    assert_eq!(s.ack(1_000, &[(0, 0)]), Ok((vec![], vec![])));
-    assert_eq!(s.ack(1_000, &[(4, 4)]), Ok((vec![4], vec![1])));
+    assert_eq!(s.ack(10_000, &[(3, 9)]), Ok((vec![], vec![])));
+}
+
+/// A peer that acknowledges only the newest packet, again and again, must not cost a look at all others each time.
+#[test]
+fn an_ack_is_cheap_however_much_is_under_way() {
+    let mut s = Side::new();
+    for _ in 0..32_000 {
+        s.send(0, true);
+    }
+    let start = std::time::Instant::now();
+    for _ in 0..20_000 {
+        s.ack(5_000, &[(31_999, 31_999)]).unwrap();
+    }
+    assert_eq!(s.history.in_flight(), 31_999);
+    assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
 }
 
 #[test]

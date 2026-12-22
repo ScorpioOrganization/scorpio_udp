@@ -12,32 +12,60 @@ const MAX_WINDOW: usize = crate::history::MAX_AHEAD;
 /// Packets that pacing lets go at once. SPEC-GUESS section 8.
 const BURST: u64 = 16;
 
-/// The congestion window in packets, like NewReno in RFC 9002.
+/// The window gets smaller when more than one packet is lost for this many that arrive. SPEC-GUESS section 8.
+const SHARE: usize = 4;
+
+/// The same while packets wait in a queue on the way, because then the link is probably full. Even then a radio may lose
+/// some for other reasons. SPEC-GUESS section 8.
+const SHARE_QUEUED: usize = 12;
+
+/// This many losses in a round trip say nothing about the share.
+const FEW: usize = 4;
+
+/// Above the threshold the window grows by one for this many acknowledged packets. SPEC-GUESS section 8.
+const STEP: usize = 16;
+
+/// The congestion window in packets.
+///
+/// It differs from NewReno in RFC 9002, where every loss halves the window. On a radio a packet gets lost without a
+/// full link, and then such a window would stay at its minimum. Here only the loss of a real share of a round trip
+/// halves it, and a smaller share when packets wait in a queue. A link that is really full comes to that point, because the window grows until then.
 #[derive(Clone, Debug)]
 pub struct Window {
     size: usize,
-    /// Below, the window grows with each acknowledged packet. Above, by one packet each round trip.
+    /// Below, the window grows with each acknowledged packet. Above, by one for [`STEP`] of them.
     threshold: usize,
-    /// Acknowledged packets since it last grew by one.
+    /// Acknowledged packets since it last grew by one above the threshold.
     grown: usize,
-    /// When it was last made smaller. Packets sent until then do not count again.
-    reduced_at: Option<u64>,
+    /// When it was last made smaller. Packets sent before do not count again.
+    reduced_at: u64,
+    /// A packet sent after this time ends the round trip that is counted.
+    round: u64,
+    /// Packets of this round trip that arrived, and those that are lost.
+    arrived: usize,
+    lost: usize,
 }
 
 impl Window {
     #[doc(hidden)]
     pub closed spec fn wf(self) -> bool {
-        MIN_WINDOW <= self.size <= MAX_WINDOW && self.grown <= MAX_WINDOW
+        MIN_WINDOW <= self.size <= MAX_WINDOW && self.grown < STEP
     }
 
     #[doc(hidden)]
     pub closed spec fn spec_size(self) -> int { self.size as int }
 
+    /// More than a fifth of the round trip is lost, and more than 4 packets. With a queue one of 13 is too many.
+    #[doc(hidden)]
+    pub closed spec fn spec_too_many_lost(self, queued: bool) -> bool {
+        if queued { self.lost * SHARE_QUEUED > self.arrived } else { self.lost > FEW && self.lost * SHARE > self.arrived }
+    }
+
     /// The smallest window.
     pub fn new() -> (r: Self)
         ensures r.wf(),
     {
-        Window { size: MIN_WINDOW, threshold: usize::MAX, grown: 0, reduced_at: None }
+        Window { size: MIN_WINDOW, threshold: usize::MAX, grown: 0, reduced_at: 0, round: 0, arrived: 0, lost: 0 }
     }
 
     /// Packets that may be on their way together.
@@ -56,13 +84,27 @@ impl Window {
         self.size.saturating_sub(in_flight)
     }
 
+    fn too_many_lost(&self, queued: bool) -> (r: bool)
+        ensures r == self.spec_too_many_lost(queued),
+    {
+        if queued { self.arrived / SHARE_QUEUED < self.lost } else { self.lost > FEW && self.arrived / SHARE < self.lost }
+    }
+
     /// A packet that was sent at `sent_at` arrived. `in_flight` counts the packets before this acknowledgement: a
     /// window that is not used does not grow.
-    pub fn acknowledged(&mut self, sent_at: u64, in_flight: usize)
+    pub fn acknowledged(&mut self, now: u64, sent_at: u64, in_flight: usize, queued: bool)
         requires old(self).wf(),
-        ensures final(self).wf(), final(self).spec_size() >= old(self).spec_size(),
+        ensures
+            final(self).wf(),
+            final(self).spec_size() <= old(self).spec_size() + 1,
+            final(self).spec_size() < old(self).spec_size() ==> old(self).spec_too_many_lost(queued),
     {
-        if self.was_reduced_after(sent_at) || in_flight < self.size / 2 || self.size >= MAX_WINDOW {
+        if sent_at < self.reduced_at {
+            return;
+        }
+        self.next_round(now, sent_at, queued);
+        self.arrived = self.arrived.saturating_add(1);
+        if in_flight < self.size / 2 || self.size >= MAX_WINDOW || self.too_many_lost(queued) {
             return;
         }
         if self.size < self.threshold {
@@ -70,28 +112,47 @@ impl Window {
             return;
         }
         self.grown += 1;
-        if self.grown >= self.size {
+        if self.grown == STEP {
             self.grown = 0;
             self.size += 1;
         }
     }
 
-    /// A packet that was sent at `sent_at` is lost. All losses of one round trip count once.
-    pub fn lost(&mut self, now: u64, sent_at: u64)
+    /// A packet that was sent at `sent_at` is lost.
+    pub fn lost(&mut self, now: u64, sent_at: u64, queued: bool)
         requires old(self).wf(),
-        ensures final(self).wf(), final(self).spec_size() <= old(self).spec_size(),
+        ensures
+            final(self).wf(),
+            final(self).spec_size() <= old(self).spec_size(),
+            final(self).spec_size() < old(self).spec_size() ==> old(self).spec_too_many_lost(queued),
     {
-        if self.was_reduced_after(sent_at) {
+        if sent_at < self.reduced_at {
             return;
         }
-        self.size = if self.size / 2 > MIN_WINDOW { self.size / 2 } else { MIN_WINDOW };
-        self.threshold = self.size;
-        self.grown = 0;
-        self.reduced_at = Some(now);
+        self.next_round(now, sent_at, queued);
+        self.lost = self.lost.saturating_add(1);
     }
 
-    fn was_reduced_after(&self, sent_at: u64) -> bool {
-        match self.reduced_at { None => false, Some(t) => sent_at <= t }
+    /// Looks at the round trip that ends when a packet sent after its start is decided, and starts the next one.
+    fn next_round(&mut self, now: u64, sent_at: u64, queued: bool)
+        requires old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).spec_size() <= old(self).spec_size(),
+            final(self).spec_size() < old(self).spec_size() ==> old(self).spec_too_many_lost(queued),
+    {
+        if sent_at <= self.round {
+            return;
+        }
+        if self.too_many_lost(queued) {
+            self.size = if self.size / 2 > MIN_WINDOW { self.size / 2 } else { MIN_WINDOW };
+            self.threshold = self.size;
+            self.grown = 0;
+            self.reduced_at = now;
+        }
+        self.round = now;
+        self.arrived = 0;
+        self.lost = 0;
     }
 
     /// The time between two packets in nanoseconds when 1.25 windows are spread over a round trip of `smoothed`.
@@ -172,28 +233,50 @@ mod tests {
     use super::*;
     use core::num::NonZeroU64;
 
+    /// Decides `arrived` and `lost` packets that were sent at `sent_at`.
+    fn decide(w: &mut Window, now: u64, sent_at: u64, arrived: usize, lost: usize) {
+        for _ in 0..lost {
+            w.lost(now, sent_at, false);
+        }
+        for _ in 0..arrived {
+            w.acknowledged(now, sent_at, w.size(), false);
+        }
+    }
+
     #[test]
-    fn grows_and_shrinks() {
+    fn grows_only_when_it_is_used() {
         let mut w = Window::new();
-        w.acknowledged(0, 15);
+        w.acknowledged(1, 0, 15, false);
         assert_eq!(w.size(), 32, "not used");
-        for _ in 0..68 {
-            w.acknowledged(0, w.size());
-        }
+        decide(&mut w, 1, 0, 68, 0);
         assert_eq!((w.size(), w.free(90), w.free(200)), (100, 10, 0));
-        w.lost(1_000, 500);
-        w.lost(1_001, 900);
-        w.lost(1_002, 1_000);
-        assert_eq!(w.size(), 50, "one round trip counts once");
-        w.acknowledged(1_000, 50);
-        for _ in 0..49 {
-            w.acknowledged(1_001, 50);
-        }
+    }
+
+    #[test]
+    fn a_share_of_lost_packets_shrinks_it_once() {
+        let mut w = Window::new();
+        decide(&mut w, 1_000, 500, 68, 0);
+        // One in five is accepted, and so are a few of a few.
+        decide(&mut w, 2_000, 1_500, 100, 25);
+        decide(&mut w, 3_000, 2_500, 0, 4);
+        w.lost(4_000, 3_500, false);
+        assert_eq!(w.size(), 101);
+        // One in four is not. The round trip counts when it is over, and until then nothing grows.
+        decide(&mut w, 4_000, 3_500, 0, 29);
+        decide(&mut w, 4_000, 3_500, 90, 0);
+        assert_eq!(w.size(), 101);
+        w.lost(5_000, 4_500, false);
         assert_eq!(w.size(), 50);
-        w.acknowledged(1_001, 50);
-        assert_eq!(w.size(), 51, "one packet each round trip");
-        w.lost(2_000, 1_500);
-        assert_eq!(w.size(), 32);
+        // What was sent before belongs to the same trouble.
+        decide(&mut w, 5_500, 4_900, 0, 50);
+        w.lost(6_000, 5_500, false);
+        assert_eq!(w.size(), 50);
+        decide(&mut w, 6_000, 5_500, 31, 0);
+        assert_eq!(w.size(), 51, "slower than at first");
+        for t in 7..20 {
+            decide(&mut w, t * 1_000, t * 1_000 - 500, 0, 50);
+        }
+        assert_eq!(w.size(), 32, "never smaller");
     }
 
     #[test]
