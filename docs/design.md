@@ -1,23 +1,20 @@
 # ScorpioUdp Rust core: design
 
-Status: approved on 2026-12-22, with Verus. Protocol source: ScorpioUdp v2 spec, draft 2, approved, with five QoS modes.
+Status: approved on 2026-12-22, with Verus. Protocol source: `spec.md`, with the changes in
+`spec-gaps.md`.
 
 ## Intent
 
-ScorpioUdp moves to Rust so that its protocol logic can be proven and its CPU use drops. This slice sets up
-the crate and proves the parts that need nothing else: packet encoding and decoding, sequence numbers and
-splitting a message into fragments. These are properties P1, P2, P8 and the arithmetic part of P3 of the spec.
-
-The rest of P3, that the sender rules keep every number in range, needs the sender and is proven with it.
-
-Not in this slice: connections, streams, reassembly, acknowledgement logic, QoS rules, tokio, bindings.
+ScorpioUdp moves to Rust so that its protocol logic can be proven and its CPU use drops. This page has the
+decisions that came first: the proof tool, the crates and the shape of the core. `parts.md` describes the whole core,
+`driver.md` the async part and `bindings.md` the C and C++ interface.
 
 ## Approaches
 
 | Structure | Good | Bad |
 |---|---|---|
 | One crate with a `core` module | least setup | nothing stops a socket or clock from entering the core later |
-| **Workspace: `scorpio_udp_core` now, `scorpio_udp` (tokio) and `scorpio_udp_ffi` (C and C++) later** | the core is `no_std`, so the compiler refuses sockets, clocks and threads in it | three small manifests |
+| **Workspace: `scorpio_udp_core`, `scorpio_udp` (tokio) and `scorpio_udp_ffi` (C and C++)** | the core is `no_std`, so the compiler refuses sockets, clocks and threads in it | three small manifests |
 | Async from the start, core extracted later | something runs sooner | the proof tool does not support concurrency, so extraction would be a rewrite |
 
 Users still see one crate, `scorpio_udp`, which re-exports what they need.

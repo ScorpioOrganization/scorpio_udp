@@ -6,8 +6,8 @@ The Rust version of ScorpioUdp: messages over UDP or a radio modem, in streams w
 - `scorpio_udp` runs it on tokio, see `docs/driver.md`. The transports are UDP, the RFD radio and a network in memory
   for tests, see `docs/transports.md`.
 
-`docs/design.md` is the plan, `docs/parts.md` says how the core is divided, and `docs/spec-gaps.md` lists what the spec
-leaves open.
+`docs/spec.md` is the protocol, and `docs/spec-gaps.md` lists what it leaves open and where the code differs from it.
+`docs/design.md` has the first decisions, and `docs/parts.md` says how the core is divided.
 
     ./scripts/check.sh
 
