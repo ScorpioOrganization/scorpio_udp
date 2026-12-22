@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 /// Window 8, room for 6 fragments, depth 3, 2 bytes per fragment.
 fn new(qos: Qos) -> Send {
-    Send::new(qos, 8, 6, 3, 2).unwrap()
+    Send::new(qos, 8, 6, u32::MAX, 3, 2).unwrap()
 }
 
 fn send(s: &mut Send, data: &[u8]) -> Result<(), SendError> {
@@ -74,15 +74,56 @@ fn reliable_modes_are_full_when_there_is_no_room() {
 }
 
 #[test]
-fn too_large_for_the_window_or_the_buffer() {
+fn only_the_window_makes_a_message_too_large() {
+    for qos in [Unreliable, LatestOnly, ReliableUnordered, ReliableOrdered, ReliableLatestOnly] {
+        let mut s = new(qos);
+        assert_eq!(send(&mut s, &[0; 17]), Err(SendError::TooLarge));
+        send(&mut s, &[0; 16]).unwrap();
+    }
+}
+
+#[test]
+fn a_message_larger_than_the_buffer_goes_alone() {
     let mut s = new(ReliableOrdered);
-    assert_eq!(send(&mut s, &[0; 13]), Err(SendError::TooLarge));
-    let mut s = new(Unreliable);
-    assert_eq!(send(&mut s, &[0; 17]), Err(SendError::TooLarge));
+    send(&mut s, b"1").unwrap();
+    assert_eq!(send(&mut s, &[0; 16]), Err(SendError::Full));
+    assert_eq!(seqs(&mut s), [0]);
+    assert_eq!(send(&mut s, &[0; 16]), Err(SendError::Full));
+    s.acked(0);
     send(&mut s, &[0; 16]).unwrap();
-    let mut s = new(ReliableLatestOnly);
-    assert_eq!(send(&mut s, &[0; 13]), Err(SendError::TooLarge));
-    send(&mut s, &[0; 12]).unwrap();
+    assert_eq!(send(&mut s, b""), Err(SendError::Full));
+    s.on_limit(9);
+    assert_eq!(seqs(&mut s), [1, 2, 3, 4, 5, 6, 7, 8]);
+    for q in 1..4 {
+        assert_eq!(send(&mut s, b""), Err(SendError::Full));
+        s.acked(q);
+    }
+    send(&mut s, b"").unwrap();
+}
+
+#[test]
+fn a_limit_for_what_waits_unsent() {
+    for qos in [ReliableUnordered, ReliableOrdered] {
+        let mut s = Send::new(qos, 8, 6, 2, 3, 2).unwrap();
+        // One that is larger goes alone, and what is sent does not count.
+        send(&mut s, b"12345").unwrap();
+        assert_eq!(send(&mut s, b""), Err(SendError::Full));
+        assert!(s.sent(0));
+        assert_eq!(send(&mut s, b""), Err(SendError::Full));
+        assert!(s.sent(1));
+        send(&mut s, b"").unwrap();
+        assert_eq!(send(&mut s, b""), Err(SendError::Full));
+        assert_eq!(seqs(&mut s), [2, 3]);
+        send(&mut s, b"").unwrap();
+        send(&mut s, b"").unwrap();
+        // Now the buffer is full too.
+        assert_eq!(seqs(&mut s), [4, 5]);
+        assert_eq!(send(&mut s, b""), Err(SendError::Full));
+    }
+    let mut s = Send::new(Unreliable, 8, 6, 1, 3, 2).unwrap();
+    for _ in 0..5 {
+        send(&mut s, b"").unwrap();
+    }
 }
 
 #[test]
@@ -181,7 +222,7 @@ fn a_probe_repeats_what_is_on_its_way() {
 
 #[test]
 fn the_limit_of_the_peer_holds() {
-    let mut s = Send::new(ReliableOrdered, 2, 6, 3, 2).unwrap();
+    let mut s = Send::new(ReliableOrdered, 2, 6, u32::MAX, 3, 2).unwrap();
     for _ in 0..3 {
         send(&mut s, b"abc").unwrap();
     }
@@ -269,7 +310,7 @@ proptest! {
         window in 3u16..10,
         steps in prop::collection::vec((0u8..7, 0usize..7), 0..300),
     ) {
-        let mut s = Send::new(qos, window, 6, 3, 2).unwrap();
+        let mut s = Send::new(qos, window, 6, u32::MAX, 3, 2).unwrap();
         let mut r = Receive::new(qos, window, 3, 1000).unwrap();
         let mut wire: Vec<(u64, bool, bool, Vec<u8>)> = Vec::new();
         let mut accepted: Vec<Vec<u8>> = Vec::new();

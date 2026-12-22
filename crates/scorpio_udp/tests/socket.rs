@@ -1,7 +1,8 @@
 //! Connections and streams with `async` calls.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::num::NonZeroU64;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use scorpio_udp::endpoint::{
@@ -400,4 +401,37 @@ async fn calls_reach_the_peer_at_once() {
     let start = Instant::now();
     a.close().await;
     assert!(start.elapsed() < 5 * MS, "{:?}", start.elapsed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_limit_for_unsent_messages_keeps_them_fresh_on_a_slow_link() {
+    for (unsent, fresh) in [(4, true), (u32::MAX, false)] {
+        let net = MemoryNetwork::new(14);
+        let config = Config { max_rate: NonZeroU64::new(20_000), ..Config::default() };
+        let (a, b) = (Socket::start(net.endpoint(addr(1)), &config).unwrap(), socket(&net, 2));
+        let (x, y) = tokio::join!(a.connect(addr(2)), b.accept());
+        let (x, y) = (x.unwrap(), y.unwrap());
+        let config = StreamConfig { unsent, ..StreamConfig::default() };
+        let (tx, rx) = streams(&x, &y, 1, &config).await;
+        let accepted = Arc::new(Mutex::new(Vec::new()));
+        let sender = tokio::spawn({
+            let accepted = Arc::clone(&accepted);
+            async move {
+                while tx.send(vec![0; 100]).await.is_ok() {
+                    accepted.lock().unwrap().push(Instant::now());
+                }
+            }
+        });
+        let start = Instant::now();
+        let (mut n, mut oldest) = (0, Duration::ZERO);
+        while start.elapsed() < 10 * SECOND {
+            rx.recv().await.unwrap();
+            oldest = oldest.max(accepted.lock().unwrap()[n].elapsed());
+            n += 1;
+        }
+        assert_eq!(oldest < 200 * MS, fresh, "{oldest:?}");
+        // The link is busy all the time.
+        assert!(n * 100 > 150_000, "{n} messages");
+        sender.abort();
+    }
 }

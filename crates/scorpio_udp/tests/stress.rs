@@ -231,6 +231,7 @@ fn random_stream(dice: &mut Dice) -> StreamConfig {
         window: 1 + dice.roll(40) as u16,
         depth: 1 + dice.roll(10) as u16,
         buffer: 1 + dice.roll(40) as u32,
+        unsent: if dice.one_in(2) { u32::MAX } else { 1 + dice.roll(10) as u32 },
         ..StreamConfig::default()
     }
 }

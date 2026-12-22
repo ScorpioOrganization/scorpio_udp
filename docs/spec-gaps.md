@@ -12,6 +12,8 @@ section. All of this is easy to change.
 | 6.1 | REFUSE while the number is not free, because frames of the last stream are not acknowledged | it waits until the number is free. The checked model did the same (R1) |
 | 6.1 | A second OPEN of the peer while one waits | error of the peer, the connection ends with ProtocolError |
 | 6.1 | Reason in the RESET that answers a RESET | Reset |
+| 6.2 | TooLarge also when a message is larger than the own send buffer | only when it is larger than the window of the peer. A message larger than the buffer is taken when nothing else is in it, so topics can have a small buffer and still send a large message |
+| 6.2 | How much may wait that was never sent | `StreamConfig::unsent`, no limit by default. With one, a slow link reports Full early, and the application can drop old messages itself |
 | 6.4, 9 | FIN with a `final` that is not above a fragment that arrived | RESET(ProtocolError), like a fragment behind `final` |
 | 5.2 | Someone who forges the address of the peer sends INIT after INIT with ever larger nonces | an attempt waits for each of them, so `connect` can end with Timeout. A confirmed connection is not harmed. Waiting once per attempt would fix it |
 | 5.4 | `connect` while the old connection to the same peer still drains | the handshake answers Connected. `endpoint` holds the call back until the old connection ended, and then calls again. If the peer dials first, its connection completes the call |
