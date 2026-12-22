@@ -476,7 +476,9 @@ dependencies = [
 name = "scorpio_udp_ffi"
 version = "0.0.0"
 dependencies = [
- "scorpio_udp_core",
+ "libc",
+ "scorpio_udp",
+ "tokio",
 ]
 
 [[package]]
