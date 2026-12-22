@@ -1,0 +1,18 @@
+[package]
+name = "scorpio_udp_ffi"
+description = "C and C++ interface of ScorpioUdp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+scorpio_udp_core = { path = "../scorpio_udp_core" }
+
+[lints.rust]
+missing_docs = "deny"
