@@ -20,6 +20,7 @@ use crate::endpoint::{
     StreamConfig, StreamError, StreamEvent,
 };
 use crate::transport::Transport;
+use crate::udp::canonical;
 
 type Core = core::Endpoint<SocketAddr>;
 
@@ -135,8 +136,22 @@ impl Routes {
         }
     }
 
-    /// The driver has ended.
-    pub(crate) fn end(&self) {
+    /// The driver has ended. Normally everything was told already. After a panic something can be left, and nobody may
+    /// wait for it for ever.
+    pub(crate) fn end(&mut self, cause: Cause) {
+        for (_, dial) in self.dials.drain() {
+            dial.finish(Err(None));
+        }
+        for line in self.connections.values_mut().filter(|line| line.ended.is_none()) {
+            line.ended = Some(cause);
+            line.news.notify_waiters();
+            for lane in line.streams.values_mut().filter(|lane| lane.ended.is_none()) {
+                // How many messages have no confirmation is not known any more, and it must not be too low.
+                lane.ended = Some((Ended::Connection(cause), usize::MAX));
+                lane.news.notify_waiters();
+                lane.messages.notify_waiters();
+            }
+        }
         self.news.notify_waiters();
     }
 }
@@ -317,6 +332,7 @@ impl Socket {
     /// Connects to `address`. If there is a connection already, this is another value for it. If one closes just now,
     /// this waits for its end first. Dropping the future gives up.
     pub async fn connect(&self, address: SocketAddr) -> Result<Connection, ConnectError> {
+        let address = canonical(address);
         let shared = &*self.owner.0;
         let dial = shared.call(|state, now| {
             if state.ended {
@@ -715,5 +731,47 @@ impl Stream {
     /// Changes the most bytes per second for the messages of this side.
     pub fn set_rate(&self, rate: Option<NonZeroU64>) {
         self.shared().call(|state, now| state.core.set_rate(now, self.connection.id, self.number, rate));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::MemoryNetwork;
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    /// As if the core had panicked and told nothing about the end.
+    #[tokio::test(start_paused = true)]
+    async fn the_end_of_the_routes_wakes_everybody() {
+        let net = MemoryNetwork::new(1);
+        let address = |n| SocketAddr::from(([10, 0, 0, 1], n));
+        let [a, b] = [1, 2].map(|n| Socket::start(net.endpoint(address(n)), &Config::default()).unwrap());
+        let (x, y) = tokio::join!(a.connect(address(2)), b.accept());
+        let (x, y) = (x.unwrap(), y.unwrap());
+        let config = StreamConfig { buffer: 1, ..StreamConfig::default() };
+        let (s, _t) = tokio::join!(x.open(1, Qos::ReliableOrdered, &config), async {
+            y.accept().await.unwrap().accept(&config).unwrap()
+        });
+        let s = s.unwrap();
+        let all = async {
+            tokio::join!(
+                a.connect(address(3)),
+                x.open(2, Qos::ReliableOrdered, &config),
+                x.accept(),
+                x.closed(),
+                s.recv(),
+                s.closed(),
+                async {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    routes(&mut a.owner.0.lock()).end(Cause::SocketError);
+                }
+            )
+        };
+        let (dial, open, request, end, message, closed, ()) = timeout(Duration::from_secs(1), all).await.unwrap();
+        assert_eq!(dial.unwrap_err(), ConnectError::NoAnswer);
+        assert_eq!(open.unwrap_err(), OpenError::Ended(Ended::Connection(Cause::SocketError)));
+        assert!(request.is_none() && message.is_none());
+        assert_eq!((end, closed.0), (Cause::SocketError, Ended::Connection(Cause::SocketError)));
     }
 }

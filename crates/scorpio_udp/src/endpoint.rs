@@ -13,6 +13,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::io;
 use std::net::SocketAddr;
 use std::num::NonZeroU64;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -23,6 +24,7 @@ use tokio::time::{sleep_until, Instant};
 
 use crate::socket::Routes;
 use crate::transport::{RecvBatch, Transmit, Transport};
+use crate::udp::canonical;
 
 pub use scorpio_udp_core::connection::Cause;
 pub use scorpio_udp_core::endpoint::{Config, ConnectionId, StreamConfig, StreamError, StreamEvent};
@@ -188,12 +190,16 @@ impl Shared {
     /// The driver is over, whatever the reason was.
     fn finish(&self, error: Option<io::Error>) {
         let mut state = self.lock();
-        state.core.end_all(self.now(), if error.is_some() { Cause::SocketError } else { Cause::Closed });
-        self.collect(&mut state);
+        let cause = if error.is_some() { Cause::SocketError } else { Cause::Closed };
+        // After a panic the state can be half changed. Another panic here would end the program.
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            state.core.end_all(self.now(), cause);
+            self.collect(&mut state);
+        }));
         state.error = error;
         state.ended = true;
-        if let Some(routes) = &state.routes {
-            routes.end();
+        if let Some(routes) = &mut state.routes {
+            routes.end(cause);
         }
         drop(state);
         self.news.notify_one();
@@ -274,7 +280,10 @@ impl Endpoint {
     /// Wants a connection. The answer is [`Event::Connected`](core::Event::Connected), also when there is one already,
     /// or [`Event::ConnectFailed`](core::Event::ConnectFailed). If the old one closes just now, the new one comes after
     /// it. After an error of the transport it always fails.
+    ///
+    /// An IPv4 address that is written as an IPv6 one, such as `::ffff:10.0.0.1`, is the IPv4 address, also in the events.
     pub fn connect(&self, address: SocketAddr) {
+        let address = canonical(address);
         self.call(|state, now| {
             if state.ended && !state.deaf {
                 state.events.push_back(Event::ConnectFailed { address, reason: None });
@@ -287,6 +296,7 @@ impl Endpoint {
 
     /// The result of [`Endpoint::connect`] is not wanted any more. A connection that stands already stays.
     pub fn cancel(&self, address: SocketAddr) {
+        let address = canonical(address);
         self.call(|state, _| state.core.cancel(address));
     }
 

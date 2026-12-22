@@ -90,7 +90,7 @@ async fn wait_for_room(socket: &StdUdpSocket) -> io::Result<()> {
 }
 
 /// An IPv4 address as such, also when a socket for both families reports it as an IPv6 one.
-fn canonical(address: SocketAddr) -> SocketAddr {
+pub(crate) fn canonical(address: SocketAddr) -> SocketAddr {
     match address.ip() {
         IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
             Some(ip) => SocketAddr::new(ip.into(), address.port()),

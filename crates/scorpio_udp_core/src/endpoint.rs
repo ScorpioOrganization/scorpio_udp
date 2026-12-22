@@ -107,11 +107,14 @@ pub enum Event<A> {
     ConnectFailed {
         /// The peer.
         address: A,
-        /// Why the peer refused, or `None` if it never answered.
+        /// Why the peer refused, or `None` if it never answered. A refusal is told only
+        /// when `connect_timeout` is over, because the peer may accept a moment later (section 5.2).
         reason: Option<Reason>,
     },
     /// The connection ended, and with it all its streams. Messages that arrived can be read until
     /// [`Endpoint::release`].
+    ///
+    /// A stream that the peer asked for and that was not answered is gone too, and nothing else tells so.
     ///
     /// Before this, every stream that was not over has told its own [`StreamEvent::Ended`] with the same cause. When the
     /// peer closes the connection, it closes the streams first, so they end with [`End::Closed`](crate::stream::End) while

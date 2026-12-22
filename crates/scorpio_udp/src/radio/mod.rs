@@ -14,6 +14,7 @@ use std::time::Duration;
 use tokio::time::{sleep, Instant};
 
 use crate::transport::{RecvBatch, Transmit, Transport};
+use crate::udp::canonical;
 use framing::{encode_frame, max_datagram_in, max_frame_size, FrameDecoder};
 use link::ByteLink;
 
@@ -155,7 +156,8 @@ impl<L: ByteLink> RadioTransport<L> {
         link.try_write(&[0]).map_err(OpenError::Link)?;
         Ok(Self {
             link,
-            config,
+            // As `connect` writes it.
+            config: RadioConfig { peer: canonical(config.peer), ..config },
             max_datagram_size,
             settings,
             sending: Mutex::new(Sending { busy_until: Instant::now(), unfinished_frame: false }),

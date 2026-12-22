@@ -208,6 +208,15 @@ async fn carries_datagrams_both_ways() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_mapped_peer_is_the_ipv4_address() {
+    let mapped = SocketAddr::new("::ffff:10.0.0.1".parse().unwrap(), 1);
+    let config = RadioConfig { peer: mapped, ..config(5000) };
+    let radio = Radio::open(FakeLink::new(), config).await.unwrap();
+    radio.send(Transmit::single("10.0.0.1:1".parse().unwrap(), b"1")).await.unwrap();
+    assert_eq!(radio.statistics().sent, 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn finds_datagrams_however_the_bytes_are_cut() {
     for limit in [1, 3, usize::MAX] {
         let mut link = FakeLink::new();
