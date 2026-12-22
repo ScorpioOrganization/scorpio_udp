@@ -130,6 +130,36 @@ async fn full_is_followed_by_writable() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn writable_comes_once_when_the_smallest_refused_message_fits() {
+    let net = MemoryNetwork::new(15);
+    net.set_faults(Faults { delay: 50 * MS, ..Faults::default() });
+    let (mut a, mut b) = pair(&net, &Config::default()).await;
+    let config = StreamConfig { unsent: 1, ..StreamConfig::default() };
+    open(&mut a, &mut b, Qos::ReliableOrdered, &config).await;
+    let large = 3_000_000;
+    let reader = tokio::spawn(async move {
+        for n in 0..4 {
+            assert_eq!(b.recv().await, message(n, large));
+        }
+        assert_eq!(b.recv().await, message(4, 1));
+    });
+    a.send(message(0, large)).unwrap();
+    for n in 1..4 {
+        assert_eq!(a.send(message(n, large)), Err(SendError::Full));
+        // One event for one message, although thousands of fragments leave and are acknowledged meanwhile.
+        assert_eq!(a.stream().await, StreamEvent::Writable);
+        a.send(message(n, large)).unwrap();
+    }
+    // A small one fits as soon as the last fragment has left, and does not wait for the large one.
+    assert_eq!(a.send(message(4, 1)), Err(SendError::Full));
+    assert_eq!(a.send(message(4, large)), Err(SendError::Full));
+    assert_eq!(a.stream().await, StreamEvent::Writable);
+    a.send(message(4, 1)).unwrap();
+    assert_eq!(a.send(message(5, large)), Err(SendError::Full));
+    reader.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn close_delivers_what_is_queued_and_release_frees() {
     let net = MemoryNetwork::new(3);
     let (mut a, mut b) = pair(&net, &Config::default()).await;

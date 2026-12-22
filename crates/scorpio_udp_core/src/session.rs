@@ -789,8 +789,9 @@ impl Session {
     {
         draft.asks = true;
         draft.records.push(Record { key, sent });
-        self.entries[key as usize].channel.sent(sent);
-        self.settle(key as usize, false, now, Vec::new());
+        let mut told = Vec::new();
+        self.entries[key as usize].channel.sent(sent, &mut told);
+        self.settle(key as usize, false, now, told);
     }
 
     /// The oldest frames that have no acknowledgement, once more. Two probes take two packets.

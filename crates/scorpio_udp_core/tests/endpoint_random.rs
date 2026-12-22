@@ -177,6 +177,7 @@ impl World {
             window: [1, 5, 64, 4096][self.below(4) as usize],
             depth: 1 + self.below(5) as u16,
             buffer: [1, 16, 4096][self.below(3) as usize],
+            unsent: [1, 10, u32::MAX][self.below(3) as usize],
             level: [Level::High, Level::Normal, Level::Low][self.below(3) as usize],
             rate: core::num::NonZeroU64::new(if self.below(8) == 0 { 20_000 } else { 0 }),
             reassembly_timeout: 500 * MS,

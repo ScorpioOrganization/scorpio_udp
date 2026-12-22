@@ -31,7 +31,7 @@ pub type Payload = Arc<Vec<u8>>;
 pub enum SendError {
     /// There is no room now.
     Full,
-    /// It could never leave: it has more fragments than the window of the peer or the own buffer.
+    /// It could never leave: it has more fragments than the window of the peer.
     TooLarge,
     /// The stream was closed.
     Closed,
@@ -92,6 +92,8 @@ pub struct Send {
     window: u64,
     /// The most fragments that wait or are not acknowledged, in the reliable modes.
     room: u64,
+    /// The most fragments that wait for the first time they are sent, in the modes that lose nothing.
+    unsent: u64,
     /// The most messages that wait, in the other modes.
     depth: usize,
     payload: usize,
@@ -222,13 +224,17 @@ impl Send {
         &&& unconfirmed_ok(self.unconfirmed@, self.limit - self.window, self.next as int)
         // P3 needs this: `room` is less than 2^30.
         &&& self.room < 0x4000_0000
-        &&& reliable(self.qos) ==> self.next - self.low <= self.room && self.behind <= self.room
-        &&& lossless(self.qos) ==> self.next - self.low + self.behind <= self.room
+        &&& self.window < 0x4000_0000
+        &&& reliable(self.qos) ==> self.next - self.low <= self.most() && self.behind <= self.most()
+        &&& lossless(self.qos) ==> self.next - self.low + self.behind <= self.most()
         &&& !lossless(self.qos) ==> self.waiting@.len() <= self.depth
         &&& self.qos is ReliableLatestOnly ==> self.depth == 1
         &&& log_matches(self.log@, self.stream@, self.payload as int, self.next as int)
         &&& logs_ok(self.log@, self.accepted@, self.waiting@, self.qos)
     }
+
+    /// One message can be larger than `room`, but not larger than the window.
+    spec fn most(self) -> int { if self.room > self.window { self.room as int } else { self.window as int } }
 
     #[doc(hidden)]
     pub closed spec fn spec_qos(self) -> Qos { self.qos }
@@ -337,10 +343,13 @@ impl Send {
         }
     }
 
-    /// `window` is the receive window of the peer, `room` the size of the own buffer in fragments (reliable modes),
-    /// `depth` the most waiting messages (UNRELIABLE), `payload` the most bytes in one fragment. `None` if one of
-    /// them is 0 or `room` is 2^30 or more.
-    pub fn new(qos: Qos, window: u16, room: u32, depth: u16, payload: usize) -> (r: Option<Self>)
+    /// `window` is the receive window of the peer, `room` the size of the own buffer in fragments and
+    /// `unsent` the most that wait there to be sent for the first time (RELIABLE_UNORDERED and RELIABLE_ORDERED),
+    /// `depth` the most waiting messages (UNRELIABLE), `payload` the most bytes in one fragment. `None` if
+    /// one of them other than `unsent` is 0 or `room` is 2^30 or more.
+    ///
+    /// A message for which `room` or `unsent` is too small is taken when nothing else is in the way.
+    pub fn new(qos: Qos, window: u16, room: u32, unsent: u32, depth: u16, payload: usize) -> (r: Option<Self>)
         ensures
             r matches Some(s) ==> {
                 &&& s.wf() && s.spec_qos() == qos && s.spec_payload() == payload && s.spec_next() == 0
@@ -358,6 +367,7 @@ impl Send {
             qos,
             window: window as u64,
             room: room as u64,
+            unsent: unsent as u64,
             depth,
             payload,
             waiting: VecDeque::new(),
@@ -391,6 +401,31 @@ impl Send {
         matches!(self.qos, Qos::ReliableUnordered | Qos::ReliableOrdered)
     }
 
+    /// There is room for `count` more fragments.
+    fn has_room(&self, count: u64) -> (r: bool)
+        requires self.wf(),
+        ensures
+            !lossless(self.qos) ==> r,
+            r && lossless(self.qos) && count <= self.window ==> self.next - self.low + self.behind + count <= self.most(),
+    {
+        if !self.is_lossless() {
+            return true;
+        }
+        let unsent = self.next - self.cursor + self.behind;
+        let held = self.next - self.low + self.behind;
+        (held == 0 || count <= self.room.saturating_sub(held)) && (unsent == 0 || count <= self.unsent.saturating_sub(unsent))
+    }
+
+    /// `send` would not answer Full for a message of `size` bytes.
+    pub fn fits(&self, size: usize) -> (r: bool)
+        requires self.wf(),
+    {
+        match Fragmentation::new(size, self.payload) {
+            Some(cut) => self.has_room(cut.count() as u64),
+            None => true,
+        }
+    }
+
     /// Accepts a message as a whole, or gives it back. In the modes that lose messages this can drop the oldest one
     /// that waits.
     pub fn send(&mut self, data: Payload) -> (r: Result<(), (SendError, Payload)>)
@@ -407,10 +442,10 @@ impl Send {
         }
         let Some(cut) = Fragmentation::new(data.len(), self.payload) else { return Err((SendError::Closed, data)); };
         let count = cut.count() as u64;
-        if count > self.window || count > self.room && self.is_reliable() || count > u64::MAX - self.next - self.behind {
+        if count > self.window || count > u64::MAX - self.next - self.behind {
             return Err((SendError::TooLarge, data));
         }
-        if self.is_lossless() && count > self.room - (self.next - self.low) - self.behind {
+        if !self.has_room(count) {
             return Err((SendError::Full, data));
         }
         proof { totals(self.waiting@); }

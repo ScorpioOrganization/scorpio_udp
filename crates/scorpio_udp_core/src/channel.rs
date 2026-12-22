@@ -27,8 +27,14 @@ pub struct StreamConfig {
     pub window: u16,
     /// UNRELIABLE: how many messages wait to be sent or read before the oldest is dropped, at least 1.
     pub depth: u16,
-    /// Reliable modes: how many fragments are queued or not acknowledged before `send` reports Full. 1 to 2^30 - 1.
+    /// RELIABLE_UNORDERED and RELIABLE_ORDERED: how many fragments are queued or not acknowledged before `send` reports
+    /// Full. 1 to 2^30 - 1. A larger message is taken when there is nothing else, so a small buffer never makes a message
+    /// too large.
     pub buffer: u32,
+    /// The same modes: how many fragments are queued that were never sent before `send` reports Full. A small number keeps
+    /// old messages from waiting here when the link is slow, so that the application can still drop them. A larger message
+    /// is taken when no other waits, so with 0 or 1 one message waits at a time. `u32::MAX`, the default, is no limit.
+    pub unsent: u32,
     /// Priority of the messages of this side.
     pub level: Level,
     /// Most bytes per second of this side.
@@ -39,7 +45,7 @@ pub struct StreamConfig {
 
 impl Default for StreamConfig {
     fn default() -> Self {
-        StreamConfig { window: 4096, depth: 16, buffer: 4096, level: Level::Normal, rate: None, reassembly_timeout: 500_000 }
+        StreamConfig { window: 4096, depth: 16, buffer: 4096, unsent: u32::MAX, level: Level::Normal, rate: None, reassembly_timeout: 500_000 }
     }
 }
 
@@ -75,7 +81,8 @@ pub enum StreamEvent {
     PeerCloses,
     /// A message can be read. This comes again after a read found nothing.
     Readable,
-    /// After [`SendError::Full`]: there may be room now.
+    /// After [`SendError::Full`]: there is room now for the smallest message that was refused since the last such event. An
+    /// even smaller one may fit earlier, so try it when there is one.
     Writable,
     /// It is over, or it was not opened. What arrived completely can still be read until the number is opened again.
     Ended {
@@ -146,8 +153,9 @@ pub struct Channel {
     /// Stays after the end until all is read or the number is opened again.
     data: Option<Box<Data>>,
     busy: bool,
-    /// `send` reported Full, and the application was not told yet that there is room.
-    full: bool,
+    /// The size of the smallest message for which `send` reported Full, if the application was not told yet that there is
+    /// room. An event for every fragment would cost too much.
+    full: Option<usize>,
     /// The application knows that there is something to read.
     told: bool,
 }
@@ -184,14 +192,14 @@ impl Channel {
             number,
             stream: Stream::new(number),
             config: StreamConfig {
-                window: 1, depth: 1, buffer: 1, level: Level::Normal, rate: None, reassembly_timeout: 0,
+                window: 1, depth: 1, buffer: 1, unsent: 1, level: Level::Normal, rate: None, reassembly_timeout: 0,
             },
             peer_window: 1,
             widest: 0,
             used: false,
             data: None,
             busy: false,
-            full: false,
+            full: None,
             told: false,
         }
     }
@@ -308,9 +316,11 @@ impl Channel {
         }
         let Some(data) = &mut self.data else { return Err((SendError::Closed, message)) };
         let Some(send) = &mut data.send else { return Err((SendError::Closed, message)) };
+        let size = message.len();
         let r = send.send(message);
         if let Err((SendError::Full, _)) = &r {
-            self.full = true;
+            // Several tasks can wait with messages of different sizes. The smallest fits first.
+            self.full = match self.full { Some(s) if s < size => Some(s), _ => Some(size) };
         }
         r
     }
@@ -482,7 +492,7 @@ impl Channel {
         }
         self.used = true;
         self.data = None;
-        self.full = false;
+        self.full = None;
         self.told = false;
     }
 
@@ -494,7 +504,7 @@ impl Channel {
         let Some((_, theirs)) = self.stream.epochs() else { return Ok(()) };
         let Some(qos) = self.stream.qos() else { return Ok(()) };
         let c = self.config;
-        let Some(send) = Send::new(qos, window, c.buffer, c.depth, fragment) else { return Err(Violation) };
+        let Some(send) = Send::new(qos, window, c.buffer, c.unsent, c.depth, fragment) else { return Err(Violation) };
         let Some(receive) = Receive::new(qos, c.window, c.depth, c.reassembly_timeout) else { return Err(Violation) };
         let limit = match qos {
             Qos::Unreliable | Qos::LatestOnly => None,
@@ -529,7 +539,7 @@ impl Channel {
             data.flying = 0;
         }
         self.used = false;
-        self.full = false;
+        self.full = None;
         out.push(StreamEvent::Ended { end, unconfirmed });
     }
 
@@ -614,7 +624,7 @@ impl Channel {
     }
 
     /// The frame from [`Channel::control`], [`Channel::piece`] or [`Channel::again`] is in a packet.
-    pub fn sent(&mut self, sent: Sent)
+    pub fn sent(&mut self, sent: Sent, out: &mut Vec<StreamEvent>)
         requires old(self).wf(),
         ensures final(self).wf(),
     {
@@ -632,6 +642,13 @@ impl Channel {
                     if let Some(send) = &mut data.send {
                         send.sent(seq);
                         data.flying = data.flying.saturating_add(1);
+                        // Less waits for its first time now.
+                        if let Some(size) = self.full {
+                            if send.fits(size) {
+                                self.full = None;
+                                out.push(StreamEvent::Writable);
+                            }
+                        }
                     }
                 }
             }
@@ -662,9 +679,11 @@ impl Channel {
                         data.flying = data.flying.saturating_sub(1);
                         if let Some(send) = &mut data.send {
                             send.acked(seq);
-                            if self.full {
-                                self.full = false;
-                                out.push(StreamEvent::Writable);
+                            if let Some(size) = self.full {
+                                if send.fits(size) {
+                                    self.full = None;
+                                    out.push(StreamEvent::Writable);
+                                }
                             }
                         }
                     }

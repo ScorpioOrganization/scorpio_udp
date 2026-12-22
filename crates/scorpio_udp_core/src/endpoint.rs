@@ -112,6 +112,10 @@ pub enum Event<A> {
     },
     /// The connection ended, and with it all its streams. Messages that arrived can be read until
     /// [`Endpoint::release`].
+    ///
+    /// Before this, every stream that was not over has told its own [`StreamEvent::Ended`] with the same cause. When the
+    /// peer closes the connection, it closes the streams first, so they end with [`End::Closed`](crate::stream::End) while
+    /// the connection still lives for a moment.
     Ended {
         /// The connection.
         connection: ConnectionId,
