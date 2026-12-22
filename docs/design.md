@@ -1,4 +1,4 @@
-# ScorpioUdp Rust core: design of the first slice
+# ScorpioUdp Rust core: design
 
 Status: approved on 2026-12-22, with Verus. Protocol source: ScorpioUdp v2 spec, draft 2, approved, with five QoS modes.
 
@@ -62,7 +62,17 @@ Creusot (Why3) and Aeneas with Lean were compared on paper only.
 - `fragment`: from message size and payload size to the fragments. Each fragment is computed on its own, so a resend
   needs no stored list. Nothing is assumed about 1200, because the radio uses 114.
 
-Later parts follow `(state, event, now) -> (state, packets, notifications, next deadline)`. The async layer sleeps
+- `reassembly`: the receive window of a stream for all QoS modes (spec 6.3). It keeps order, joins fragments and drops
+  duplicates. The modes differ only in when they call `take` and `skip_to`.
+  - Neighbouring fragments form a run, and the two ends of a run know each other. So the time of a fragment does not
+    depend on the size of its message. A gap costs one empty slot for each missing number, once.
+  - Memory follows the disorder and not the size of the window. It is given back when a large window is empty.
+  - `front` tells what `base` waits for and since when. Messages are given up only from the front: a silent message
+    waits while an older one still arrives. The spec text does not say this.
+  - `Invalid` is more strict than the text of the spec: a fragment that is not a first one directly behind a delivered
+    message, or at the start of a stream, is also an error of the peer. Otherwise the stream would wait forever.
+
+`parts.md` says how the later parts fit together. They follow `(state, event, now) -> (state, packets, notifications, next deadline)`. The async layer sleeps
 until the next deadline or packet, which removes the polling that costs CPU today.
 
 The C interface needs its own structs. Decoded frames borrow the datagram and the writer owns a Rust `Vec`, so

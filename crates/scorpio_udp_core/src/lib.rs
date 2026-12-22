@@ -11,5 +11,8 @@
 extern crate alloc;
 
 pub mod fragment;
+pub mod reassembly;
+#[cfg(verus_only)]
+mod reassembly_check;
 pub mod seq;
 pub mod wire;
