@@ -26,7 +26,7 @@ The parts are built separately. This page says who owns what. It is a proposal t
 | `history` | sent packets, round trip time, loss, probes, congestion window | streams: it returns the records of a packet |
 | `stream` | life of one stream number: OPEN, REFUSE, FIN, DONE, RESET, epochs, rules R1 to R4 | data |
 | `handshake` | connection states, tags, INIT, INIT_OK, REJECT, CLOSE, GONE | streams |
-| `schedule` | which stream sends next: levels, guaranteed share, reserve, stream_rate | what is sent |
+| `scheduler` | which stream sends next: levels, guaranteed share, reserve, stream_rate | what is sent |
 | `connection` | puts them together: a packet in, packets and events out, one deadline | sockets, clocks |
 
 ## Between the parts
@@ -41,11 +41,18 @@ stream number, epoch, and what it was (OPEN, REFUSE, FIN, DONE, RESET, WINDOW, o
 - It is told `final` of its own side by `send`, and "everything below the final of the peer is here" by `receive`.
 - It answers `may_send_data()` (R2) and which incoming epoch is live, and reports Opened, Closed or Reset once.
 
-**`schedule`.** For each index it knows the level and `stream_rate`:
-- `set_ready(index, Option<size of the next fragment>)`, whenever that changes.
-- `next(now, reserve_only: bool) -> Option<index>` picks a stream, `sent(index, bytes)` counts its fragment.
-- `may_start(index, now)` and `started(index, size, now)` for `stream_rate`. The congestion window, `max_rate` and
-  pacing are not here. `connection` asks `history` first and passes `reserve_only`.
+**`scheduler`.** Each stream offers the next fragment it would send, and the scheduler picks one of them:
+- `add(key, level, rate)` and `remove(key)` with the dense index of the stream, `set_level` and `set_rate(now, ..)` at any
+  time.
+- `offer(key, Option<Offer>)`, whenever the next fragment of the stream changes. `Start` is the first fragment of a new
+  message, `Continue` is everything else, also a resend. Sizes are those of the STREAM frames with their headers.
+- `next(now, free, room)` picks a stream, whose offer is then used up. `free` is how many packets still fit into the
+  congestion window, with the one being built, and `room` is what is left in that packet.
+- Control frames, `max_rate`, pacing and the pn limit are not here. `connection` sends control frames first. While one
+  of the others blocks, it calls `next(now, 0, 0)`, which sends nothing but keeps `next_deadline` in the future.
+- `next_deadline` is only about streams that wait for their `stream_rate`. After any other change, and when the window
+  opens, `connection` asks `next` before it sleeps.
+- A fragment must fit into an empty packet, or `next` answers `NoRoom` forever.
 
 **Async layer and transports.** They see only datagrams: `receive(now, address, bytes)`, `transmit(now, buffer)` that
 fills one or several packets into a buffer, `deadline()`, and events to poll.
