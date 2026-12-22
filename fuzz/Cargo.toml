@@ -1,0 +1,37 @@
+[package]
+name = "scorpio_udp_fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+scorpio_udp = { path = "../crates/scorpio_udp" }
+scorpio_udp_core = { path = "../crates/scorpio_udp_core" }
+
+[[bin]]
+name = "hostile_peers"
+path = "fuzz_targets/hostile_peers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire"
+path = "fuzz_targets/wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "radio_framing"
+path = "fuzz_targets/radio_framing.rs"
+test = false
+doc = false
+bench = false
+
+# Not part of the workspace, so that nothing else needs its packages.
+[workspace]

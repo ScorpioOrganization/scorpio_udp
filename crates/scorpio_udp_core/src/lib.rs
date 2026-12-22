@@ -13,6 +13,7 @@ extern crate alloc;
 
 pub mod acks;
 pub mod channel;
+pub mod cobs;
 pub mod congestion;
 pub mod connection;
 #[cfg(verus_only)]

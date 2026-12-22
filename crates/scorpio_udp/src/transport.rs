@@ -4,6 +4,10 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::ops::Range;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use tokio::time::{sleep, Instant};
 
 /// The most bytes one datagram given to a [`RecvBatch`] by a UDP socket can have.
 pub(crate) const SLOT_SIZE: usize = 65_536;
@@ -127,4 +131,62 @@ pub trait Transport: Send + Sync + 'static {
     /// Waits for datagrams and replaces the content of `batch` with them, at least one. Dropping the future early
     /// loses nothing.
     fn recv(&self, batch: &mut RecvBatch) -> impl Future<Output = io::Result<()>> + Send;
+}
+
+/// How long a socket may give nothing but errors.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// The time between two attempts then.
+const PAUSE: Duration = Duration::from_millis(10);
+
+/// Tells a passing problem of a socket, such as too little memory for a moment, from one that stays. What the
+/// system reports does not say which it is.
+#[derive(Debug, Default)]
+pub(crate) struct Patience {
+    /// Since when there are only errors.
+    since: Mutex<Option<Instant>>,
+}
+
+impl Patience {
+    /// The socket works.
+    pub(crate) fn restore(&self) {
+        *self.since.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// The last thing was an error.
+    #[cfg(test)]
+    pub(crate) fn is_worried(&self) -> bool {
+        self.since.lock().unwrap().is_some()
+    }
+
+    /// Gives the error back when there was nothing else for a while. Waits a moment otherwise, and then it is worth to
+    /// try again. Dropping the future early does no harm.
+    pub(crate) async fn endure(&self, error: io::Error) -> io::Result<()> {
+        let since = *self.since.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(Instant::now);
+        if since.elapsed() >= PATIENCE {
+            return Err(error);
+        }
+        sleep(PAUSE).await;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn only_an_error_that_stays_is_final() {
+        let patience = Patience::default();
+        let start = Instant::now();
+        while start.elapsed() < 3 * PATIENCE {
+            patience.endure(io::ErrorKind::OutOfMemory.into()).await.unwrap();
+            sleep(PATIENCE / 2).await;
+            patience.restore();
+        }
+        let start = Instant::now();
+        while patience.endure(io::ErrorKind::OutOfMemory.into()).await.is_ok() {}
+        let time = start.elapsed();
+        assert!((PATIENCE..PATIENCE + 2 * PAUSE).contains(&time), "{time:?}");
+    }
 }

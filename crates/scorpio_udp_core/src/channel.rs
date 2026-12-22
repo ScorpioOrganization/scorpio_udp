@@ -8,10 +8,16 @@ use crate::connection::Cause;
 use crate::flow::ReceiveLimit;
 use crate::receive::Receive;
 use crate::scheduler::{Level, Offer};
+#[cfg(verus_only)]
+use crate::send::Ready;
 use crate::send::{Payload, Piece, Send, SendError};
 use crate::seq::{restore, Epoch};
+#[cfg(verus_only)]
+use crate::stream::out;
 use crate::stream::{End, Fragment, Kind, Notice, OpenError, Stream, Timeouts};
 use crate::time::earlier;
+#[cfg(verus_only)]
+use crate::time::earlier_spec;
 use crate::wire::{Frame, Qos, Reason, StreamFrame, STREAM_HEADER};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -128,9 +134,16 @@ impl Data {
         &&& self.limit matches Some(l) ==> l.wf()
     }
 
+    spec fn spec_busy(self) -> bool {
+        ||| self.send matches Some(s) && s.spec_ready() is Some
+        ||| self.limit matches Some(l) && (l.due() || l.spec_confirmed() < l.spec_limit())
+        ||| self.flying > 0
+    }
+
     /// Something of this side can go out or is on its way.
-    fn busy(&self) -> bool
+    fn busy(&self) -> (r: bool)
         requires self.wf(),
+        ensures r == self.spec_busy(),
     {
         let sends = match &self.send { Some(s) => s.ready().is_some(), None => false };
         let raises = match &self.limit { Some(l) => l.is_busy(), None => false };
@@ -177,7 +190,61 @@ pub struct Status {
     pub deadline: Option<u64>,
 }
 
+/// The scheduler's view of what a stream sends next.
+spec fn offer_of(ready: Ready) -> Offer {
+    let bytes = frame_size_spec(ready.bytes);
+    match ready.message {
+        None => Offer::Continue { bytes },
+        Some(message) => {
+            let size: usize = if ready.bytes == 0 { 1 } else { ready.bytes };
+            let pieces = (if message == 0 { 0 } else { message - 1 }) / (size as int) + 1;
+            Offer::Start { bytes, message: at_most_max(message + at_most_max(pieces * STREAM_HEADER)) }
+        }
+    }
+}
+
+spec fn at_most_max(n: int) -> usize { if n > usize::MAX { usize::MAX } else { n as usize } }
+
+spec fn frame_size_spec(payload: usize) -> u16 {
+    if payload + STREAM_HEADER > 0xFFFF { 0xFFFF } else { (payload + STREAM_HEADER) as u16 }
+}
+
 impl Channel {
+    /// What the rest of the connection has to know about this channel. The caller keeps a copy, and it must never be an
+    /// old one: a control frame, a message or a timer that nobody knows of would wait for ever.
+    #[doc(hidden)]
+    pub closed spec fn status(self, t: Timeouts) -> Status {
+        let control = self.spec_control();
+        Status {
+            control,
+            offer: self.spec_offer(),
+            busy: (self.data matches Some(d) && d.spec_busy()) || control,
+            loud: !(self.stream@.free() && self.stream@.want is None && self.stream@.waiting is None),
+            waits: self.stream@.waiting is Some,
+            deadline: if self.spec_live() {
+                earlier_spec(self.stream.spec_deadline(t), self.data->0.receive.spec_deadline())
+            } else {
+                self.stream.spec_deadline(t)
+            },
+        }
+    }
+
+    spec fn spec_control(self) -> bool {
+        ||| exists|k: Kind| #[trigger] out(self.stream@, k) is Wanted
+        ||| self.stream@.phase is Open && (self.data matches Some(d) && (d.limit matches Some(l) && l.due()))
+    }
+
+    spec fn spec_offer(self) -> Option<Offer> {
+        if self.stream@.phase is Open && self.stream@.open is Clear && self.spec_live() {
+            match self.data->0.send->0.spec_ready() { Some(ready) => Some(offer_of(ready)), None => None }
+        } else {
+            None
+        }
+    }
+
+    #[doc(hidden)]
+    pub closed spec fn spec_live(self) -> bool { self.data matches Some(d) && d.send is Some }
+
     /// Holds after `new` and after every method.
     pub closed spec fn wf(self) -> bool {
         &&& self.stream.wf()
@@ -186,7 +253,11 @@ impl Channel {
 
     /// A number that was never used.
     pub fn new(number: u16) -> (r: Self)
-        ensures r.wf(),
+        ensures
+            r.wf(), !r.spec_live(),
+            forall|t: Timeouts| #[trigger] r.status(t) == (Status {
+                control: false, offer: None, busy: false, loud: false, waits: false, deadline: None,
+            }),
     {
         Channel {
             number,
@@ -217,7 +288,9 @@ impl Channel {
     /// Changes the level.
     pub fn set_level(&mut self, level: Level)
         requires old(self).wf(),
-        ensures final(self).wf(),
+        ensures
+            final(self).wf(), final(self).spec_live() == old(self).spec_live(),
+            forall|t: Timeouts| #[trigger] final(self).status(t) == old(self).status(t),
     {
         self.config.level = level;
     }
@@ -225,13 +298,17 @@ impl Channel {
     /// Changes the rate limit.
     pub fn set_rate(&mut self, rate: Option<NonZeroU64>)
         requires old(self).wf(),
-        ensures final(self).wf(),
+        ensures
+            final(self).wf(), final(self).spec_live() == old(self).spec_live(),
+            forall|t: Timeouts| #[trigger] final(self).status(t) == old(self).status(t),
     {
         self.config.rate = rate;
     }
 
     /// The stream is open, so the scheduler must know it.
-    pub fn is_live(&self) -> bool {
+    pub fn is_live(&self) -> (r: bool)
+        ensures r == self.spec_live(),
+    {
         match &self.data { Some(d) => d.send.is_some(), None => false }
     }
 
@@ -572,6 +649,7 @@ impl Channel {
     /// The next control frame or WINDOW that must go out. Call [`Channel::sent`] when it is in a packet.
     pub fn control(&self) -> (r: Option<(Sent, Frame<'static>)>)
         requires self.wf(),
+        ensures forall|t: Timeouts| r is Some <==> (#[trigger] self.status(t)).control,
     {
         if let Some((kind, frame)) = self.stream.wanted() {
             let epoch = match frame {
@@ -592,7 +670,9 @@ impl Channel {
     /// The next STREAM frame. Call [`Channel::sent`] when it is in a packet, before anything else.
     pub fn piece(&self) -> (r: Option<(Sent, StreamFrame<'_>)>)
         requires self.wf(),
-        ensures r matches Some((s, _)) ==> s is Data,
+        ensures
+            r matches Some((s, _)) ==> s is Data,
+            forall|t: Timeouts| r is Some <==> (#[trigger] self.status(t)).offer is Some,
     {
         let epoch = self.stream.may_send_data()?;
         let Some(data) = &self.data else { return None };
@@ -753,7 +833,10 @@ impl Channel {
     pub fn settle(&mut self, progress: bool, timeouts: &Timeouts, fragment: usize, now: u64, out: &mut Vec<StreamEvent>)
         -> (r: Result<Status, Violation>)
         requires old(self).wf(),
-        ensures final(self).wf(),
+        ensures
+            final(self).wf(),
+            // Nothing is forgotten.
+            r matches Ok(status) ==> status == final(self).status(*timeouts),
     {
         if let Some(end) = self.own_end() {
             let notice = self.stream.finish(end, now);
@@ -765,6 +848,7 @@ impl Channel {
             self.stream.data(busy, now);
         }
         let control = self.control().is_some();
+        proof { let _ = self.status(*timeouts).control; }
         let offer = self.offer();
         let mut deadline = self.stream.deadline(timeouts);
         if let Some(data) = &self.data {
@@ -804,6 +888,7 @@ impl Channel {
 
     fn offer(&self) -> (r: Option<Offer>)
         requires self.wf(),
+        ensures r == self.spec_offer(),
     {
         self.stream.may_send_data()?;
         let Some(data) = &self.data else { return None };
@@ -823,7 +908,9 @@ impl Channel {
 }
 
 /// Size of a STREAM frame. No datagram is larger than 65535 bytes.
-fn frame_size(payload: usize) -> u16 {
+fn frame_size(payload: usize) -> (r: u16)
+    ensures r == frame_size_spec(payload),
+{
     let n = payload.saturating_add(STREAM_HEADER);
     if n > 0xFFFF { 0xFFFF } else { n as u16 }
 }

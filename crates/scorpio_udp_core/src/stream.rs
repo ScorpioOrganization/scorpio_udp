@@ -500,7 +500,9 @@ impl Stream {
 
     /// A number that was never used in this connection.
     pub fn new(number: u16) -> (r: Self)
-        ensures r.wf(), r@.free(), r@.next == Epoch(0), r@.peer_next == Epoch(0), !r@.has_plan(), r@.opened_at is None,
+        ensures
+            r.wf(), r@.free(), r@.next == Epoch(0), r@.peer_next == Epoch(0), !r@.has_plan(), r@.opened_at is None,
+            r@.waiting is None, forall|t: Timeouts| #[trigger] r.spec_deadline(t) is None,
     {
         Stream {
             number, next: Epoch(0), peer_next: Epoch(0), me: Epoch(0), peer: Epoch(0), phase: Phase::Idle,

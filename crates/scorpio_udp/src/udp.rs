@@ -11,7 +11,7 @@ use quinn_udp::{RecvMeta, UdpSockRef, UdpSocketState};
 use tokio::io::unix::AsyncFd;
 use tokio::io::Interest;
 
-use crate::transport::{RecvBatch, Transmit, Transport, SLOTS, SLOT_SIZE};
+use crate::transport::{Patience, RecvBatch, Transmit, Transport, SLOTS, SLOT_SIZE};
 
 /// The most bytes of datagrams one call takes.
 const MAX_CALL_BYTES: usize = 65_507;
@@ -40,6 +40,7 @@ pub struct UdpTransport {
     state: UdpSocketState,
     address: SocketAddr,
     lost_sends: AtomicU64,
+    receiving: Patience,
 }
 
 impl UdpTransport {
@@ -55,7 +56,7 @@ impl UdpTransport {
         // constructor needs `unsafe`.
         #[allow(deprecated)]
         let socket = AsyncFd::with_interest(socket, Interest::READABLE)?;
-        Ok(Self { socket, state, address, lost_sends: AtomicU64::new(0) })
+        Ok(Self { socket, state, address, lost_sends: AtomicU64::new(0), receiving: Patience::default() })
     }
 
     /// The address of the socket, with the port the system chose when 0 was asked for.
@@ -182,9 +183,17 @@ impl Transport for UdpTransport {
             });
             // `Err` means that there was nothing to read, and the next wait is for new datagrams
             let Ok(received) = received else {
+                self.receiving.restore();
                 continue;
             };
-            let filled = received?;
+            let filled = match received {
+                Ok(filled) => filled,
+                Err(error) => {
+                    self.receiving.endure(error).await?;
+                    continue;
+                }
+            };
+            self.receiving.restore();
             // Fewer than asked for: the queue is empty, which saves the call that would only find that out
             if filled < SLOTS {
                 ready.clear_ready();
@@ -237,5 +246,45 @@ mod tests {
         assert_eq!(canonical(mapped), v4);
         assert_eq!(canonical(v4), v4);
         assert_eq!(canonical(v6), v6);
+    }
+
+    #[tokio::test]
+    async fn an_error_of_the_network_does_not_end_the_receiving() {
+        let transport = UdpTransport::bind("127.0.0.1:0".parse().unwrap(), UdpConfig::default()).unwrap();
+        let peer = StdUdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = peer.local_addr().unwrap();
+        // A connected socket hears that nobody listens, which is the easiest error to make.
+        transport.socket.get_ref().connect(address).unwrap();
+        drop(peer);
+        for _ in 0..3 {
+            // It can also report the refusal of the one before.
+            let _ = transport.socket.get_ref().send(&[1]);
+            let mut batch = RecvBatch::new();
+            let r = tokio::time::timeout(std::time::Duration::from_millis(50), transport.recv(&mut batch)).await;
+            assert!(r.is_err(), "{r:?}");
+        }
+        let peer = StdUdpSocket::bind(address).unwrap();
+        peer.send_to(&[7], transport.local_addr()).unwrap();
+        let mut batch = RecvBatch::new();
+        transport.recv(&mut batch).await.unwrap();
+        assert_eq!(batch.datagrams().next().unwrap(), (address, &[7][..]));
+    }
+
+    /// Or two errors with a quiet hour between them would end everything.
+    #[tokio::test]
+    async fn an_empty_queue_shows_that_the_socket_works() {
+        let transport = UdpTransport::bind("127.0.0.1:0".parse().unwrap(), UdpConfig::default()).unwrap();
+        let peer = StdUdpSocket::bind("127.0.0.1:0").unwrap();
+        // After so many it looks once more.
+        for _ in 0..SLOTS {
+            peer.send_to(&[1], transport.local_addr()).unwrap();
+        }
+        let mut batch = RecvBatch::new();
+        transport.recv(&mut batch).await.unwrap();
+        assert_eq!(batch.len(), SLOTS);
+        transport.receiving.endure(io::ErrorKind::OutOfMemory.into()).await.unwrap();
+        assert!(transport.receiving.is_worried());
+        let r = tokio::time::timeout(std::time::Duration::from_millis(50), transport.recv(&mut batch)).await;
+        assert!(r.is_err() && !transport.receiving.is_worried());
     }
 }

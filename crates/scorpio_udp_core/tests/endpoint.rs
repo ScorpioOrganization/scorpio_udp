@@ -733,3 +733,47 @@ fn a_broken_socket_ends_everything() {
     net.side[0].release(net.now, a);
     assert_eq!(net.side[0].connections(), 0);
 }
+
+#[test]
+fn nobody_new_gets_in_after_stop_accepting() {
+    let (mut net, a, b) = Net::pair(68, &Config::default());
+    let mut more = Net::new(69, 4, &Config::default());
+    std::mem::swap(&mut net.side, &mut more.side);
+    net.side.splice(0..2, more.side.drain(0..2));
+    net.events.resize(4, vec![]);
+    net.asleep.resize(4, 0);
+    // The answer to side 2 is on its way, and the first data of side 2 comes too late.
+    net.connect(2, 1);
+    net.run(6 * MS);
+    net.side[1].stop_accepting();
+    net.connect(3, 1);
+    let mut ended = false;
+    net.until("the late one hears of it", SECOND, |n| {
+        ended = ended || end_of(n, 2).is_some();
+        ended
+    });
+    net.until("the new one is refused", 6 * SECOND, |n| failed(n, 3) == Some(Some(Reason::NotAccepting)));
+    assert_eq!(net.take(1, |e| matches!(e, Event::Connected { .. }).then_some(())), None);
+    // The old connection does not notice, and this side can still connect.
+    open(&mut net, (a, b), 1, Qos::ReliableOrdered, &StreamConfig::default());
+    net.side[0].send(net.now, a, 1, Arc::new(message(1, 5000))).unwrap();
+    assert_eq!(receive(&mut net, 1, b, 1), message(1, 5000));
+    net.connect(1, 3);
+    net.connected(1, 3);
+}
+
+/// Each ACK can cost a look at every packet on the way, and a packet has room for a hundred of them.
+#[test]
+fn only_the_first_ack_of_a_packet_counts() {
+    // The second one confirms a packet that was never sent, which is an error where it counts.
+    let ack = |largest: u32| [&[2][..], &largest.to_be_bytes(), &[0, 0, 0, 1, 0]].concat();
+    for (acks, end) in [([0, 9999], None), ([9999, 0], Some(Cause::ProtocolError))] {
+        let (mut net, ..) = Net::pair(66, &Config::default());
+        net.run(100 * MS);
+        let last = net.log.iter().rev().find(|p| p.2 == 0 && p.3[0] == 0x1C).unwrap().3.clone();
+        let pn = u32::from_be_bytes(last[5..9].try_into().unwrap()) + 1;
+        let packet = [&last[..5], &pn.to_be_bytes(), &ack(acks[0]), &ack(acks[1])].concat();
+        net.side[0].receive(net.now, 1, &packet, 7);
+        assert_eq!(end_of(&mut net, 0), end);
+    }
+}

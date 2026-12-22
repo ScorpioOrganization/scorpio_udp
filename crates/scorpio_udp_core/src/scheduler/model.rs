@@ -561,6 +561,18 @@ impl Scheduler {
         &&& self.spec_largest() == o.spec_largest()
     }
 
+    /// The streams that are known and what they have to send, without everything about turns.
+    #[doc(hidden)]
+    pub open spec fn known(self, key: int) -> Option<Option<Offer>> {
+        match self.stream(key) { Some(x) => Some(x.offer), None => None }
+    }
+
+    /// Nothing changed in that but for `key`.
+    #[doc(hidden)]
+    pub open spec fn knows_the_same(self, o: Self, key: int) -> bool {
+        forall|k: int| k != key ==> #[trigger] self.known(k) == o.known(k)
+    }
+
     /// The stream has an offer that must wait for its rate limit.
     #[doc(hidden)]
     pub open spec fn waits(self, key: int) -> bool {

@@ -310,8 +310,27 @@ impl Send {
     }
 
     #[doc(hidden)]
+    pub proof fn keeps_all(self, old: Self)
+        requires self.follows(old),
+        ensures
+            self.spec_qos() == old.spec_qos(), self.spec_payload() == old.spec_payload(),
+            old.spec_final() is Some ==> self.spec_final() == old.spec_final(),
+    {
+    }
+
+    #[doc(hidden)]
     pub proof fn next_is_natural(self)
         ensures self.spec_next() >= 0,
+    {
+    }
+
+    /// What was sent keeps to the limit of the peer, and a number always fits into 64 bits.
+    #[doc(hidden)]
+    pub proof fn keeps_to_limit(self)
+        requires self.wf(),
+        ensures
+            reliable(self.spec_qos()) ==> self.spec_cursor() <= self.spec_limit(),
+            self.spec_cursor() <= self.spec_next() <= u64::MAX,
     {
     }
 
@@ -353,7 +372,7 @@ impl Send {
         ensures
             r matches Some(s) ==> {
                 &&& s.wf() && s.spec_qos() == qos && s.spec_payload() == payload && s.spec_next() == 0
-                &&& s.log().len() == 0 && s.accepted().len() == 0 && s.spec_limit() == window
+                &&& s.log().len() == 0 && s.accepted().len() == 0 && s.spec_limit() == window && payload > 0
             },
     {
         if window == 0 || room == 0 || room >= 0x4000_0000 || depth == 0 || payload == 0 {
@@ -517,6 +536,7 @@ impl Send {
         requires self.wf(),
         ensures
             r is Some <==> self.coming() is Some,
+            r is Some <==> self.spec_ready() is Some,
             r matches Some(p) ==> {
                 &&& self.coming() == Some((p.seq as int, SlotV::Held { first: p.first, last: p.last, payload: p.data@ }))
                 &&& reliable(self.spec_qos()) ==> p.seq < self.spec_limit()
@@ -546,10 +566,21 @@ impl Send {
         }
     }
 
+    #[doc(hidden)]
+    pub closed spec fn spec_ready(self) -> Option<Ready> {
+        match self.coming() {
+            Some((_, piece)) => Some(Ready {
+                bytes: piece->payload.len() as usize,
+                message: if self.spec_step() is Start { Some(self.waiting@[0].data@.len() as usize) } else { None },
+            }),
+            None => None,
+        }
+    }
+
     /// Size of the fragment that `next` gives, and if it starts a message.
     pub fn ready(&self) -> (r: Option<Ready>)
         requires self.wf(),
-        ensures r is Some <==> self.coming() is Some,
+        ensures r is Some <==> self.coming() is Some, r == self.spec_ready(),
     {
         let piece = self.next()?;
         let message = match self.step() {

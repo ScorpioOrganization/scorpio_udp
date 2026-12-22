@@ -17,12 +17,16 @@ use crate::scheduler::{Level, Next, Scheduler};
 use crate::send::{Payload, SendError};
 use crate::seq::{restore, to_wire};
 use crate::stream::{OpenError, Timeouts};
+#[cfg(verus_only)]
+use crate::time::after_spec;
 use crate::time::{after, earlier, MS};
 use crate::wire::{max_payload, AckPairs, DataWriter, Frame, Frames, Params, Qos, Reason, StreamFrame, DATA_HEADER};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
 use vstd::prelude::*;
+#[cfg(verus_only)]
+use vstd::set_lib::{lemma_int_range, lemma_len_subset, set_int_range};
 
 pub use crate::channel::Ended;
 
@@ -145,6 +149,17 @@ pub struct Session {
     events: VecDeque<(u16, StreamEvent)>,
     /// The end, until the caller asks for it.
     ended: Option<Cause>,
+    tallies: Ghost<Tallies>,
+    /// The timers of the streams ran just before this time. What was due then and is not over waits until here.
+    late: Ghost<u64>,
+}
+
+/// Which entries are busy, loud, and wait.
+#[allow(dead_code)]
+ghost struct Tallies {
+    busy: Set<int>,
+    loud: Set<int>,
+    waits: Set<int>,
 }
 
 /// After so many packets that need no acknowledgement the next one gets a PING, so that ACK frames stay short.
@@ -159,8 +174,23 @@ fn index_of(level: Level) -> (r: usize)
     match level { Level::High => 0, Level::Normal => 1, Level::Low => 2 }
 }
 
+/// Who is counted after one entry changed.
+spec fn recount(s: Set<int>, i: int, now: bool) -> Set<int> { if now { s.insert(i) } else { s.remove(i) } }
+
 /// Counts one entry in or out.
-fn count(n: usize, before: bool, now: bool) -> usize {
+fn count(n: usize, before: bool, now: bool, Ghost(s): Ghost<Set<int>>, Ghost(i): Ghost<int>, Ghost(most): Ghost<int>)
+    -> (r: usize)
+    requires
+        0 <= i < most <= 0x1_0000, s.contains(i) <==> before, s.len() == n,
+        forall|k: int| #[trigger] s.contains(k) ==> 0 <= k < most,
+    ensures recount(s, i, now).len() == r,
+{
+    proof {
+        lemma_int_range(0, most);
+        assert(s.subset_of(set_int_range(0, most)));
+        lemma_len_subset(s, set_int_range(0, most));
+        if now == before { assert(recount(s, i, now) =~= s); }
+    }
     if now && !before { n.saturating_add(1) } else if before && !now { n.saturating_sub(1) } else { n }
 }
 
@@ -173,9 +203,77 @@ fn need(frame: &Frame<'_>) -> Need {
     }
 }
 
+/// Something that is due at `d` is not forgotten by a caller that wakes at `at`, or at once after the timers ran.
+spec fn covers(at: Option<u64>, d: Option<u64>, late: u64) -> bool {
+    d matches Some(d) ==> at is Some && (at->0 <= d || at->0 <= late)
+}
+
+/// The control frames of the stream with index `i` have a turn.
+spec fn in_queue(control: [VecDeque<u16>; 3], i: int) -> bool {
+    exists|l: int, p: int| 0 <= l < 3 && 0 <= p < control@[l]@.len() && #[trigger] control@[l]@[p] == i
+}
+
+proof fn all_stay_queued(o: [VecDeque<u16>; 3], control: [VecDeque<u16>; 3], level: int, key: u16)
+    requires
+        0 <= level < 3, control@[level]@ == o@[level]@.push(key),
+        forall|l: int| 0 <= l < 3 && l != level ==> #[trigger] control@[l] == o@[l],
+    ensures
+        in_queue(control, key as int),
+        forall|i: int| #[trigger] in_queue(o, i) ==> in_queue(control, i),
+{
+    assert(control@[level]@[o@[level]@.len() as int] == key);
+    assert forall|i: int| #[trigger] in_queue(o, i) implies in_queue(control, i) by {
+        let (l, p) = choose|l: int, p: int| 0 <= l < 3 && 0 <= p < o@[l]@.len() && #[trigger] o@[l]@[p] == i;
+        assert(control@[l]@[p] == i);
+    }
+}
+
+proof fn the_same_queue(o: [VecDeque<u16>; 3], control: [VecDeque<u16>; 3])
+    requires forall|l: int| 0 <= l < 3 ==> #[trigger] control@[l]@ == o@[l]@,
+    ensures forall|i: int| #[trigger] in_queue(o, i) ==> in_queue(control, i),
+{
+    assert forall|i: int| #[trigger] in_queue(o, i) implies in_queue(control, i) by {
+        let (l, p) = choose|l: int, p: int| 0 <= l < 3 && 0 <= p < o@[l]@.len() && #[trigger] o@[l]@[p] == i;
+        assert(control@[l]@[p] == i);
+    }
+}
+
+proof fn others_stay_queued(o: [VecDeque<u16>; 3], control: [VecDeque<u16>; 3], level: int)
+    requires
+        0 <= level < 3, o@[level]@.len() > 0, control@[level]@ == o@[level]@.subrange(1, o@[level]@.len() as int),
+        forall|l: int| 0 <= l < 3 && l != level ==> #[trigger] control@[l] == o@[l],
+    ensures forall|i: int| i != o@[level]@[0] && #[trigger] in_queue(o, i) ==> in_queue(control, i),
+{
+    assert forall|i: int| i != o@[level]@[0] && #[trigger] in_queue(o, i) implies in_queue(control, i) by {
+        let (l, p) = choose|l: int, p: int| 0 <= l < 3 && 0 <= p < o@[l]@.len() && #[trigger] o@[l]@[p] == i;
+        if l == level { assert(control@[l]@[p - 1] == i); } else { assert(control@[l]@[p] == i); }
+    }
+}
+
 impl Session {
-    /// Holds after `new` and after every method.
-    pub closed spec fn wf(self) -> bool {
+    /// Holds after `new` and after every method. While the connection lives, nothing that a stream needs is forgotten:
+    /// not a frame that must go out, not a message, not a timer.
+    pub closed spec fn wf(self) -> bool { self.wf_but(-1) }
+
+    /// The stream with index `hole` may have changed since the last [`Session::settle`].
+    spec fn wf_but(self, hole: int) -> bool {
+        &&& self.base()
+        &&& self.connection.alive() ==> forall|i: int| 0 <= i < self.entries@.len() && i != hole ==>
+            self.is_known(#[trigger] self.entries@[i], i)
+    }
+
+    /// What is noted about a stream is what its channel says now.
+    spec fn is_known(self, e: Entry, i: int) -> bool {
+        let status = e.channel.status(self.config.timeouts);
+        &&& e.deadline == status.deadline
+        &&& e.busy == status.busy && e.loud == status.loud && e.waits == status.waits
+        &&& status.control ==> e.queued
+        &&& e.scheduled == e.channel.spec_live()
+        &&& e.scheduled ==> self.scheduler.known(i) == Some(status.offer)
+    }
+
+    /// Holds always, also for a stream that just changed.
+    spec fn base(self) -> bool {
         &&& self.connection.wf()
         &&& self.received.wf()
         &&& self.history.wf()
@@ -186,7 +284,61 @@ impl Session {
         &&& self.entries@.len() <= 0x1_0000
         &&& forall|n: int| 0 <= n < self.table@.len() && #[trigger] self.table@[n] != 0 ==>
             self.table@[n] - 1 < self.entries@.len() && self.entries@[self.table@[n] - 1].number == n
+        &&& forall|k: int| (#[trigger] self.scheduler.known(k)) is Some <==>
+            0 <= k < self.entries@.len() && self.entries@[k].scheduled
+        &&& forall|i: int| 0 <= i < self.entries@.len() && (#[trigger] self.entries@[i]).queued ==> in_queue(self.control, i)
+        &&& forall|i: int| 0 <= i < self.entries@.len() ==>
+            covers(self.timer, (#[trigger] self.entries@[i]).deadline, self.late@)
+        &&& self.tallies_ok()
     }
+
+    spec fn tallies_ok(self) -> bool {
+        let t = self.tallies@;
+        &&& t.busy.len() == self.busy
+        &&& t.loud.len() == self.loud
+        &&& t.waits.len() == self.waits
+        &&& forall|k: int| #[trigger] t.busy.contains(k) <==> 0 <= k < self.entries@.len() && self.entries@[k].busy
+        &&& forall|k: int| #[trigger] t.loud.contains(k) <==> 0 <= k < self.entries@.len() && self.entries@[k].loud
+        &&& forall|k: int| #[trigger] t.waits.contains(k) <==> 0 <= k < self.entries@.len() && self.entries@[k].waits
+    }
+
+    /// Every other field is as before, for functions that change only a few.
+    spec fn same_deadlines(self, o: Self, but: int) -> bool {
+        &&& self.entries@.len() == o.entries@.len()
+        &&& forall|k: int| 0 <= k < self.entries@.len() && k != but ==>
+            (#[trigger] self.entries@[k]).deadline == o.entries@[k].deadline
+    }
+
+    /// A caller that sleeps until `at` is in time for the connection, for the ACK that waits, for a packet that may
+    /// be lost, for every stream that has a timer and for every stream that waits for its rate limit.
+    pub closed spec fn in_time(self, at: Option<u64>) -> bool {
+        &&& covers(at, self.connection.spec_deadline(), 0)
+        &&& self.connection.alive() ==> {
+            &&& covers(at, self.received.spec_due(), 0)
+            &&& covers(at, self.history.spec_deadline(self.rtt.spec_probe_delay(self.peer_delay)), 0)
+            &&& covers(at, self.wake, 0)
+            &&& forall|i: int| 0 <= i < self.entries@.len() ==>
+                covers(at, (#[trigger] self.entries@[i]).channel.status(self.config.timeouts).deadline, self.late@)
+            &&& forall|k: int| self.scheduler.waits(k) && (#[trigger] self.scheduler.stream(k))->0.start_time() < u64::MAX
+                ==> at is Some && at->0 <= self.scheduler.stream(k)->0.start_time()
+        }
+    }
+
+    /// An earlier time is in time too.
+    pub(crate) proof fn earlier_is_in_time(self, at: Option<u64>, sooner: Option<u64>)
+        requires self.in_time(at), at is Some ==> sooner is Some && sooner->0 <= at->0,
+        ensures self.in_time(sooner),
+    {
+    }
+
+    /// Nothing of any stream is live, wanted, waiting or on its way.
+    pub closed spec fn all_quiet(self) -> bool {
+        forall|i: int| 0 <= i < self.entries@.len() ==>
+            !(#[trigger] self.entries@[i]).channel.status(self.config.timeouts).loud
+    }
+
+    /// It has not ended.
+    pub closed spec fn spec_alive(self) -> bool { self.connection.alive() }
 
     /// Events that nobody took yet.
     pub closed spec fn spec_events(self) -> nat { self.events@.len() }
@@ -235,6 +387,8 @@ impl Session {
             wake: None,
             events: VecDeque::new(),
             ended: None,
+            tallies: Ghost(Tallies { busy: Set::empty(), loud: Set::empty(), waits: Set::empty() }),
+            late: Ghost(0),
         }
     }
 
@@ -333,8 +487,8 @@ impl Session {
     {
         let i = self.find(number)?;
         let m = self.entries[i].channel.recv();
-        if m.is_some() && self.is_alive() {
-            self.settle(i, true, now, Vec::new());
+        if self.is_alive() {
+            self.settle(i, m.is_some(), now, Vec::new());
         }
         m
     }
@@ -426,6 +580,14 @@ impl Session {
         requires old(self).wf(),
         ensures final(self).wf(), final(self).spec_streams() == old(self).spec_streams(),
     {
+        self.stop(now, cause);
+    }
+
+    /// [`Session::end`], also right after a stream changed.
+    fn stop(&mut self, now: u64, cause: Cause)
+        requires old(self).base(),
+        ensures final(self).wf(), !final(self).connection.alive(), final(self).same_deadlines(*old(self), -1),
+    {
         if let Some(cause) = self.connection.end(cause, now) {
             self.finish(cause);
         }
@@ -465,10 +627,19 @@ impl Session {
         }
         self.connection.on_packet(has_close, now);
         let mut frames = frames;
+        // SPEC-GAP(3.2): a peer needs one ACK in a packet. Each can cost a look at every packet on the way, so more of
+        // them are ignored.
+        let mut has_ack = false;
         while let Some(frame) = frames.next_frame()
             invariant self.wf(),
             decreases frames.left().len(),
         {
+            if let Frame::Ack { .. } = frame {
+                if has_ack {
+                    continue;
+                }
+                has_ack = true;
+            }
             if self.on_frame(now, &frame).is_err() {
                 self.end(now, Cause::ProtocolError);
             }
@@ -763,7 +934,12 @@ impl Session {
                 decreases turns,
             {
                 turns -= 1;
-                let Some(key) = self.control[level].pop_front() else { break };
+                let ghost before = self.control;
+                let Some(key) = self.control[level].pop_front() else {
+                    proof { the_same_queue(before, self.control); }
+                    break;
+                };
+                proof { others_stay_queued(before, self.control, level as int); }
                 let i = key as usize;
                 if i >= self.entries.len() {
                     continue;
@@ -773,6 +949,10 @@ impl Session {
                     continue;
                 };
                 self.control[level].push_front(key);
+                proof {
+                    assert(self.control@[level as int]@ =~= before@[level as int]@);
+                    the_same_queue(before, self.control);
+                }
                 if writer.push(&frame).is_err() {
                     return;
                 }
@@ -784,7 +964,7 @@ impl Session {
 
     /// A frame of a stream is in the packet.
     fn note(&mut self, key: u16, sent: Sent, now: u64, draft: &mut Draft)
-        requires old(self).wf(), key < old(self).entries@.len(),
+        requires old(self).wf_but(key as int), key < old(self).entries@.len(),
         ensures final(self).wf(), final(self).entries@.len() == old(self).entries@.len(),
     {
         draft.asks = true;
@@ -878,6 +1058,7 @@ impl Session {
     /// When [`Session::on_timer`] must be called, if [`Session::transmit`] has nothing more to send.
     pub fn deadline(&self) -> (r: Option<u64>)
         requires self.wf(),
+        ensures self.in_time(r),
     {
         let end = self.connection.deadline();
         if !self.is_alive() {
@@ -925,7 +1106,10 @@ impl Session {
         let mut next = None;
         let mut i = 0;
         while i < self.entries.len()
-            invariant self.wf(),
+            invariant
+                self.wf(),
+                forall|k: int| 0 <= k < i && k < self.entries@.len() ==>
+                    covers(next, (#[trigger] self.entries@[k]).deadline, 0),
             decreases self.entries.len() - i,
         {
             let due = match self.entries[i].deadline { Some(t) => t <= now, None => false };
@@ -944,13 +1128,16 @@ impl Session {
             i += 1;
         }
         // Later than now in any case, so this cannot become a busy loop (P21).
+        self.late = Ghost(after_spec(now, 1));
         self.timer = match next { Some(t) if t <= now => Some(after(now, 1)), t => t };
     }
 
     // ---- Inside ----
 
     /// It has not ended.
-    pub fn is_alive(&self) -> bool {
+    pub fn is_alive(&self) -> (r: bool)
+        ensures r == self.spec_alive(),
+    {
         self.connection.is_connected() || self.connection.is_draining()
     }
 
@@ -1015,17 +1202,42 @@ impl Session {
 
     /// Brings everything that depends on a stream up to date. `progress`: see [`Channel::settle`].
     fn settle(&mut self, i: usize, progress: bool, now: u64, told: Vec<StreamEvent>)
-        requires old(self).wf(), i < old(self).entries@.len(),
-        ensures final(self).wf(), final(self).entries@.len() == old(self).entries@.len(),
+        requires old(self).wf_but(i as int), i < old(self).entries@.len(),
+        ensures final(self).wf(), final(self).same_deadlines(*old(self), i as int),
     {
         let mut told = told;
         let r = self.entries[i].channel.settle(progress, &self.config.timeouts, self.fragment, now, &mut told);
         let number = self.entries[i].number;
         self.tell(number, told);
         let Ok(status) = r else {
-            self.end(now, Cause::ProtocolError);
+            self.stop(now, Cause::ProtocolError);
             return;
         };
+        self.enroll(i, &status);
+        self.tally(i, &status);
+        let busy = self.is_busy();
+        if progress || busy != self.connection.is_busy() {
+            self.connection.progress(busy, now);
+        }
+    }
+
+    /// Gives a stream its place in the scheduler and in the queue for control frames.
+    fn enroll(&mut self, i: usize, status: &Status)
+        requires old(self).base(), i < old(self).entries@.len(),
+        ensures
+            final(self).base(), final(self).entries@.len() == old(self).entries@.len(),
+            final(self).connection == old(self).connection, final(self).config == old(self).config,
+            forall|k: int| 0 <= k < final(self).entries@.len() && k != i ==>
+                #[trigger] final(self).entries@[k] == old(self).entries@[k],
+            final(self).scheduler.knows_the_same(old(self).scheduler, i as int),
+            ({
+                let (was, e) = (old(self).entries@[i as int], final(self).entries@[i as int]);
+                &&& e == (Entry { scheduled: e.scheduled, queued: e.queued, ..was })
+                &&& e.scheduled == was.channel.spec_live()
+                &&& e.scheduled ==> final(self).scheduler.known(i as int) == Some(status.offer)
+                &&& status.control ==> e.queued
+            }),
+    {
         let key = i as u16;
         let live = self.entries[i].channel.is_live();
         let level = self.entries[i].channel.level();
@@ -1042,23 +1254,34 @@ impl Session {
         }
         if status.control && !self.entries[i].queued {
             self.entries[i].queued = true;
-            self.control[index_of(level)].push_back(key);
-        }
-        self.tally(i, &status);
-        let busy = self.is_busy();
-        if progress || busy != self.connection.is_busy() {
-            self.connection.progress(busy, now);
+            let ghost before = self.control;
+            let l = index_of(level);
+            self.control[l].push_back(key);
+            proof { all_stay_queued(before, self.control, l as int, key); }
         }
     }
 
     /// Notes what a stream told about itself.
     fn tally(&mut self, i: usize, status: &Status)
-        requires old(self).wf(), i < old(self).entries@.len(),
-        ensures final(self).wf(), final(self).entries@.len() == old(self).entries@.len(),
+        requires old(self).base(), i < old(self).entries@.len(),
+        ensures
+            final(self).base(), final(self).same_deadlines(*old(self), i as int),
+            final(self).connection == old(self).connection, final(self).config == old(self).config,
+            final(self).scheduler == old(self).scheduler,
+            final(self).entries@ == old(self).entries@.update(i as int, Entry {
+                busy: status.busy, loud: status.loud, waits: status.waits, deadline: status.deadline,
+                ..old(self).entries@[i as int]
+            }),
     {
-        self.busy = count(self.busy, self.entries[i].busy, status.busy);
-        self.loud = count(self.loud, self.entries[i].loud, status.loud);
-        self.waits = count(self.waits, self.entries[i].waits, status.waits);
+        let ghost (t, k, most) = (self.tallies@, i as int, self.entries@.len() as int);
+        self.busy = count(self.busy, self.entries[i].busy, status.busy, Ghost(t.busy), Ghost(k), Ghost(most));
+        self.loud = count(self.loud, self.entries[i].loud, status.loud, Ghost(t.loud), Ghost(k), Ghost(most));
+        self.waits = count(self.waits, self.entries[i].waits, status.waits, Ghost(t.waits), Ghost(k), Ghost(most));
+        self.tallies = Ghost(Tallies {
+            busy: recount(t.busy, k, status.busy),
+            loud: recount(t.loud, k, status.loud),
+            waits: recount(t.waits, k, status.waits),
+        });
         self.entries[i].busy = status.busy;
         self.entries[i].loud = status.loud;
         self.entries[i].waits = status.waits;
@@ -1067,12 +1290,11 @@ impl Session {
     }
 
     fn tell(&mut self, number: u16, told: Vec<StreamEvent>)
-        requires old(self).wf(),
-        ensures final(self).wf(), final(self).entries == old(self).entries,
+        ensures *final(self) == (Session { events: final(self).events, ..*old(self) }),
     {
         let mut k = 0;
         while k < told.len()
-            invariant self.wf(), self.entries == old(self).entries,
+            invariant *self == (Session { events: self.events, ..*old(self) }),
             decreases told.len() - k,
         {
             self.events.push_back((number, told[k]));
@@ -1086,6 +1308,15 @@ impl Session {
         ensures final(self).wf(),
     {
         if self.loud == 0 {
+            proof {
+                let t = self.tallies@.loud;
+                assert(t =~= Set::empty());
+                assert forall|i: int| 0 <= i < self.entries@.len() && self.connection.alive() implies
+                    !(#[trigger] self.entries@[i]).channel.status(self.config.timeouts).loud by {
+                    assert(!t.contains(i));
+                }
+                assert(self.connection.alive() ==> self.all_quiet());
+            }
             if let Some(cause) = self.connection.drained(now) {
                 self.finish(cause);
             }
@@ -1094,14 +1325,15 @@ impl Session {
 
     /// The connection ended: every stream ends with the same cause.
     fn finish(&mut self, cause: Cause)
-        requires old(self).wf(),
-        ensures final(self).wf(), final(self).entries@.len() == old(self).entries@.len(),
+        requires old(self).base(), !old(self).connection.alive(),
+        ensures
+            final(self).wf(), !final(self).connection.alive(), final(self).same_deadlines(*old(self), -1),
     {
         self.ended = Some(cause);
         self.close = cause.close();
         let mut i = 0;
         while i < self.entries.len()
-            invariant self.wf(), self.entries@.len() == old(self).entries@.len(),
+            invariant self.wf(), !self.connection.alive(), self.same_deadlines(*old(self), -1),
             decreases self.entries.len() - i,
         {
             let mut told = Vec::new();

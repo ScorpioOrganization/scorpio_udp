@@ -1,15 +1,17 @@
 //! Connections and streams with `async` calls.
 
+use std::io;
 use std::net::SocketAddr;
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use scorpio_udp::endpoint::{
-    start, Cause, Config, End, Ended, Event, Params, Payload, Qos, Reason, SendError, StreamConfig, StreamError,
+    start, Cause, Config, End, Ended, Event, Level, Params, Payload, Qos, Reason, SendError, StreamConfig, StreamError,
 };
 use scorpio_udp::memory::{Faults, MemoryNetwork};
 use scorpio_udp::socket::{ConnectError, Connection, OpenError, Socket, Stream};
+use scorpio_udp::transport::{RecvBatch, Transmit, Transport};
 use tokio::time::{sleep, timeout, Instant};
 
 const MS: Duration = Duration::from_millis(1);
@@ -450,4 +452,127 @@ async fn a_mapped_address_is_the_ipv4_address() {
     endpoint.cancel(mapped(4));
     endpoint.connect(mapped(5));
     assert_eq!(events.next().await, Some(Event::ConnectFailed { address: addr(5), reason: None }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_call_reaches_the_peer() {
+    let net = MemoryNetwork::new(16);
+    let (one, two) = (socket(&net, 1), socket(&net, 2));
+    let (a, b) = tokio::join!(one.connect(addr(2)), two.accept());
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!((one.connections(), two.connections()), (1, 1));
+    let config = StreamConfig::default();
+
+    let (x, ()) =
+        tokio::join!(a.open(7, Qos::Unreliable, &config), async { b.accept().await.unwrap().refuse(Reason::Busy) });
+    assert_eq!(x.unwrap_err(), OpenError::Ended(Ended::Stream(End::Refused(Reason::Busy))));
+
+    let (tx, rx) = streams(&a, &b, 7, &config).await;
+    assert_eq!((tx.number(), rx.number()), (7, 7));
+    tx.reset();
+    assert_eq!(tx.closed().await.0, Ended::Stream(End::Reset));
+    assert_eq!(rx.closed().await.0, Ended::Stream(End::PeerReset(Reason::Reset)));
+
+    a.abort();
+    assert_eq!(a.closed().await, Cause::Closed);
+    assert!(matches!(b.closed().await, Cause::ClosedByPeer(_)));
+    drop((a, b, tx, rx));
+    sleep(60 * SECOND).await;
+    assert_eq!((one.connections(), two.connections()), (0, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_lives_until_its_last_copy_is_dropped() {
+    let net = MemoryNetwork::new(17);
+    let (a, b) = pair(&net).await;
+    let (second, third) = (a.clone(), a.clone());
+    drop(a);
+    drop(second);
+    let (tx, rx) = streams(&third, &b, 1, &StreamConfig::default()).await;
+    tx.send(vec![1]).await.unwrap();
+    assert_eq!(rx.recv().await.unwrap(), [1]);
+    drop((tx, rx));
+    assert!(timeout(10 * SECOND, b.closed()).await.is_err(), "one copy is left");
+    drop(third);
+    assert_eq!(b.closed().await, Cause::ClosedByPeer(Reason::Closed));
+}
+
+/// Of two that wait for the same connection one gives up at different times, also when the connection is just there.
+#[tokio::test(start_paused = true)]
+async fn a_connect_that_is_given_up_leaves_the_others_alone() {
+    let net = MemoryNetwork::new(18);
+    net.set_faults(Faults { delay: 5 * MS, ..Faults::default() });
+    let (one, two) = (socket(&net, 1), socket(&net, 2));
+    for wait in 0..30 {
+        let (quick, patient, b) =
+            tokio::join!(timeout(wait * MS, one.connect(addr(2))), one.connect(addr(2)), two.accept());
+        let (patient, b) = (patient.unwrap(), b.unwrap());
+        drop(quick);
+        assert!(timeout(SECOND, b.closed()).await.is_err(), "the other one still has it");
+        drop(patient);
+        assert_eq!(b.closed().await, Cause::ClosedByPeer(Reason::Closed));
+        drop(b);
+        sleep(60 * SECOND).await;
+        assert_eq!((one.connections(), two.connections()), (0, 0));
+    }
+}
+
+/// On a slow link the more important stream goes first, and one with a rate stays below it.
+#[tokio::test(start_paused = true)]
+async fn level_and_rate_can_change_while_a_stream_lives() {
+    let net = MemoryNetwork::new(19);
+    let config = Config { max_rate: NonZeroU64::new(100_000), ..Config::default() };
+    let start = |n| Socket::start(net.endpoint(addr(n)), &config).unwrap();
+    let (one, two) = (start(1), start(2));
+    let (a, b) = tokio::join!(one.connect(addr(2)), two.accept());
+    let (a, b) = (a.unwrap(), b.unwrap());
+    let config = StreamConfig { buffer: 1000, ..StreamConfig::default() };
+    let (first, first_in) = streams(&a, &b, 1, &config).await;
+    let (second, second_in) = streams(&a, &b, 2, &config).await;
+    let count = |stream: &Stream| std::iter::from_fn(|| stream.try_recv()).count();
+    let mut both = (0, 0);
+    second.set_level(Level::High);
+    for _ in 0..400 {
+        first.try_send(vec![1; 1000]).unwrap();
+        second.try_send(vec![2; 1000]).unwrap();
+    }
+    for _ in 0..200 {
+        sleep(10 * MS).await;
+        both = (both.0 + count(&first_in), both.1 + count(&second_in));
+    }
+    assert!(both.1 > 100 && both.0 < both.1 / 4, "{both:?}");
+    second.set_rate(NonZeroU64::new(10_000));
+    both = (0, 0);
+    for _ in 0..200 {
+        sleep(10 * MS).await;
+        both = (both.0 + count(&first_in), both.1 + count(&second_in));
+    }
+    assert!(both.0 > 100 && (10..40).contains(&both.1), "{both:?}");
+}
+
+/// A network that breaks after a second.
+struct Breaks;
+
+impl Transport for Breaks {
+    fn max_datagram_size(&self) -> usize {
+        1200
+    }
+
+    async fn send(&self, _: Transmit<'_>) -> io::Result<()> {
+        Ok(())
+    }
+
+    async fn recv(&self, _: &mut RecvBatch) -> io::Result<()> {
+        sleep(SECOND).await;
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_error_of_the_transport_ends_everything_and_can_be_read() {
+    let a = Socket::start(Breaks, &Config::default()).unwrap();
+    assert!(a.error().is_none());
+    let (x, y) = tokio::join!(a.connect(addr(2)), a.accept());
+    assert!(x.is_err() && y.is_none());
+    assert_eq!(a.error().unwrap().kind(), io::ErrorKind::BrokenPipe);
 }

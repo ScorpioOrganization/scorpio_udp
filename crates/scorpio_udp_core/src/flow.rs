@@ -52,8 +52,20 @@ impl ReceiveLimit {
     #[doc(hidden)]
     pub closed spec fn spec_newest(self) -> int { newest(self.untaken as int, self.window as int) }
 
+    /// What [`ReceiveLimit::update`] was told last.
+    #[doc(hidden)]
+    pub closed spec fn spec_untaken(self) -> int { self.untaken as int }
+
     #[doc(hidden)]
     pub closed spec fn spec_window(self) -> int { self.window as int }
+
+    /// The peer is never allowed more than a window above what the application took.
+    #[doc(hidden)]
+    pub proof fn limit_is_covered(self)
+        requires self.wf(),
+        ensures self.spec_limit() <= self.spec_untaken() + self.spec_window(),
+    {
+    }
 
     #[doc(hidden)]
     pub closed spec fn spec_arrived(self) -> int { self.arrived as int }
@@ -74,6 +86,7 @@ impl ReceiveLimit {
     /// The state after the OPEN of this side, which announced `window`. `peer` is the epoch of the peer.
     pub fn new(peer: Epoch, window: u16) -> (r: Self)
         ensures r.wf(), r.spec_peer() == peer, r.spec_window() == window, r.spec_limit() == window, r.spec_newest() == window, r.spec_arrived() == 0, !r.spec_again(),
+            r.spec_untaken() == 0,
     {
         ReceiveLimit { peer, window, limit: window as u64, confirmed: window as u64, untaken: 0, arrived: 0, again: false }
     }
@@ -91,6 +104,7 @@ impl ReceiveLimit {
             final(self).spec_newest() >= old(self).spec_newest(),
             final(self).spec_newest() >= newest(untaken as int, old(self).spec_window()),
             final(self).spec_arrived() >= arrived,
+            final(self).spec_untaken() == if untaken > old(self).spec_untaken() { untaken as int } else { old(self).spec_untaken() },
     {
         if untaken > self.untaken {
             self.untaken = untaken;
@@ -122,6 +136,7 @@ impl ReceiveLimit {
         ensures
             final(self).wf(),
             final(self).spec_newest() == old(self).spec_newest(),
+            final(self).spec_untaken() == old(self).spec_untaken(), final(self).spec_window() == old(self).spec_window(),
             final(self).spec_limit() >= old(self).spec_limit(),
             limit == old(self).spec_newest() ==> final(self).spec_limit() == limit && !final(self).spec_again(),
     {
@@ -139,6 +154,7 @@ impl ReceiveLimit {
             final(self).wf(),
             final(self).spec_limit() == old(self).spec_limit(),
             final(self).spec_newest() == old(self).spec_newest(),
+            final(self).spec_untaken() == old(self).spec_untaken(), final(self).spec_window() == old(self).spec_window(),
             peer != old(self).spec_peer() ==> *final(self) == *old(self),
             peer == old(self).spec_peer() ==> final(self).spec_confirmed()
                 == if old(self).spec_confirmed() < limit <= old(self).spec_limit() { limit as int } else { old(self).spec_confirmed() as int },
@@ -163,6 +179,7 @@ impl ReceiveLimit {
             final(self).wf(),
             final(self).spec_limit() == old(self).spec_limit(),
             final(self).spec_newest() == old(self).spec_newest(),
+            final(self).spec_untaken() == old(self).spec_untaken(), final(self).spec_window() == old(self).spec_window(),
             peer == old(self).spec_peer() && limit == old(self).spec_limit() && old(self).spec_confirmed() < limit ==>
                 final(self).spec_again(),
             peer != old(self).spec_peer() || limit != old(self).spec_limit() ==> *final(self) == *old(self),

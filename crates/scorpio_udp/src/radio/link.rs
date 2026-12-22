@@ -10,6 +10,8 @@ use mio_serial::{ClearBuffer, FlowControl, SerialPort, SerialStream};
 use tokio::io::unix::AsyncFd;
 use tokio::io::Interest;
 
+use crate::transport::Patience;
+
 /// A stream of bytes to and from a modem.
 pub trait ByteLink: Send + Sync + 'static {
     /// Waits for bytes and reads what there is, at least one. 0 means that the link is gone. Dropping the future early
@@ -136,6 +138,7 @@ pub struct ConverterLink {
     // Watched for datagrams to read only, as the serial port is
     socket: AsyncFd<UdpSocket>,
     converter: SocketAddr,
+    receiving: Patience,
 }
 
 impl ConverterLink {
@@ -154,7 +157,7 @@ impl ConverterLink {
         // As for the serial port
         #[allow(deprecated)]
         let socket = AsyncFd::with_interest(socket, Interest::READABLE)?;
-        Ok(Self { socket, converter })
+        Ok(Self { socket, converter, receiving: Patience::default() })
     }
 }
 
@@ -162,8 +165,13 @@ impl ByteLink for ConverterLink {
     async fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
         loop {
             let mut ready = self.socket.readable().await?;
-            if let Ok(received) = ready.try_io(|socket| socket.get_ref().recv_from(buffer)) {
-                let (count, from) = received?;
+            let received = ready.try_io(|socket| socket.get_ref().recv_from(buffer));
+            if let Ok(Err(error)) = received {
+                self.receiving.endure(error).await?;
+                continue;
+            }
+            self.receiving.restore();
+            if let Ok(Ok((count, from))) = received {
                 if from == self.converter && count > 0 {
                     return Ok(count);
                 }
@@ -183,11 +191,35 @@ impl ByteLink for ConverterLink {
 
 #[cfg(test)]
 mod tests {
-    use super::is_speed;
+    use super::*;
 
     #[test]
     fn a_speed_within_two_percent_is_the_one_asked_for() {
         assert!(is_speed(57_600, 57_600) && is_speed(57_600, 57_554) && is_speed(115_200, 117_000));
         assert!(!is_speed(57_600, 38_400) && !is_speed(57_600, 60_000) && !is_speed(115_200, 0));
+    }
+
+    #[tokio::test]
+    async fn an_error_of_the_network_does_not_end_a_converter_link() {
+        let converter = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = converter.local_addr().unwrap();
+        let local = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let link = ConverterLink::open(address, local).await.unwrap();
+        // A connected socket hears that nobody listens, which is the easiest error to make.
+        link.socket.get_ref().connect(address).unwrap();
+        drop(converter);
+        link.socket.get_ref().send(&[1]).unwrap();
+        let mut buffer = [0; 10];
+        let r = tokio::time::timeout(std::time::Duration::from_millis(50), link.read(&mut buffer)).await;
+        assert!(r.is_err(), "{r:?}");
+        let converter = UdpSocket::bind(address).unwrap();
+        converter.send_to(&[7, 8], local).unwrap();
+        assert_eq!(link.read(&mut buffer).await.unwrap(), 2);
+        assert_eq!(buffer[..2], [7, 8]);
+        // The next look finds nothing, which shows that the socket works.
+        link.receiving.endure(io::ErrorKind::OutOfMemory.into()).await.unwrap();
+        assert!(link.receiving.is_worried());
+        let r = tokio::time::timeout(std::time::Duration::from_millis(50), link.read(&mut buffer)).await;
+        assert!(r.is_err() && !link.receiving.is_worried());
     }
 }

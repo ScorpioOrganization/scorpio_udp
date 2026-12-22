@@ -122,10 +122,17 @@ impl RoundTrip {
         self.smoothed > shortest + shortest / 8 + spread
     }
 
+    #[doc(hidden)]
+    pub closed spec fn spec_probe_delay(self, peer_delay: u64) -> u64 {
+        let spread = if 4 * self.variation > GRANULARITY { 4 * self.variation } else { GRANULARITY as int };
+        let sum = self.smoothed + spread + peer_delay;
+        if sum > u64::MAX { u64::MAX } else { sum as u64 }
+    }
+
     /// PTO: how long to wait for an acknowledgement before a probe. The peer may hold it back for `peer_delay`.
     pub fn probe_delay(&self, peer_delay: u64) -> (r: u64)
         requires self.wf(),
-        ensures r >= 1_000,
+        ensures r >= 1_000, r == self.spec_probe_delay(peer_delay),
     {
         let spread = if 4 * self.variation > GRANULARITY { 4 * self.variation } else { GRANULARITY };
         (self.smoothed + spread).saturating_add(peer_delay)

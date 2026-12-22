@@ -29,9 +29,19 @@ pub open spec fn later(deadline: Option<u64>, now: u64) -> bool {
     deadline matches Some(d) ==> d > now
 }
 
+#[doc(hidden)]
+pub open spec fn earlier_spec(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(x), Some(y)) => if x <= y { a } else { b },
+        (Some(_), None) => a,
+        _ => b,
+    }
+}
+
 /// The earlier of two deadlines.
 pub fn earlier(a: Option<u64>, b: Option<u64>) -> (r: Option<u64>)
     ensures
+        r == earlier_spec(a, b),
         r is None <==> a is None && b is None,
         r is Some ==> r == a || r == b,
         a matches Some(x) ==> r->0 <= x,

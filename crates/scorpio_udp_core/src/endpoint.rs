@@ -15,6 +15,8 @@ use crate::scheduler::Level;
 use crate::send::{Payload, SendError};
 use crate::session::{Session, SessionConfig};
 use crate::stream::Timeouts;
+#[cfg(verus_only)]
+use crate::time::after_spec;
 use crate::time::{after, earlier, Cooldown, MS, SECOND};
 use crate::wire::{Control, DataWriter, Frame, Packet, Params, Qos, Reason};
 use alloc::collections::VecDeque;
@@ -299,6 +301,25 @@ impl<A: Copy + PartialEq> Endpoint<A> {
         ensures final(self).wf(),
     {
         self.end(now, connection, Cause::Closed);
+    }
+
+    /// From now on no peer can connect, as with `accept: false` in [`Config`]. One whose connection is not complete yet
+    /// is turned away too, also when this side dials it at the same time. Call [`Endpoint::end_all`] next, or such a
+    /// `connect` can take a second longer.
+    pub fn stop_accepting(&mut self)
+        requires old(self).wf(),
+        ensures final(self).wf(),
+    {
+        self.config.accept = false;
+        let mut i = self.peers.len();
+        while i > 0
+            invariant self.wf(), i <= self.peers.len(),
+            decreases i,
+        {
+            i -= 1;
+            self.peers[i].handshake.forget_half_open();
+            self.tidy_peer(i);
+        }
     }
 
     /// Ends every connection at once, also those that are only wanted. `cause` is Closed, or SocketError if the socket
@@ -768,26 +789,63 @@ impl<A: Copy + PartialEq> Endpoint<A> {
     /// When [`Endpoint::on_timer`] must be called. Valid after `transmit` had nothing more to send.
     pub fn deadline(&self) -> (r: Option<u64>)
         requires self.wf(),
+        ensures self.in_time(r),
     {
-        let mut first = None;
+        let mut first: Option<u64> = None;
         let mut i = 0;
         while i < self.peers.len()
-            invariant self.wf(),
+            invariant self.wf(), i <= self.peers@.len(), forall|n: int| 0 <= n < i ==> self.peer_in_time(n, first),
             decreases self.peers.len() - i,
         {
+            let ghost before = first;
             first = earlier(first, self.peers[i].handshake.deadline());
             first = earlier(first, self.later_deadline(i));
+            assert forall|n: int| 0 <= n < i + 1 implies self.peer_in_time(n, first) by {
+                if n < i { assert(self.peer_in_time(n, before)); }
+            }
             i += 1;
         }
         let mut k = 0;
         while k < self.held.len()
-            invariant self.wf(),
+            invariant
+                self.wf(), k <= self.held@.len(),
+                forall|n: int| 0 <= n < self.peers@.len() ==> self.peer_in_time(n, first),
+                forall|n: int| 0 <= n < k ==> (#[trigger] self.held@[n]).session.in_time(first),
             decreases self.held.len() - k,
         {
-            first = earlier(first, self.held[k].session.deadline());
+            let ghost before = first;
+            let own = self.held[k].session.deadline();
+            first = earlier(first, own);
+            proof {
+                self.held@[k as int].session.earlier_is_in_time(own, first);
+                assert forall|n: int| 0 <= n < k implies (#[trigger] self.held@[n]).session.in_time(first) by {
+                    self.held@[n].session.earlier_is_in_time(before, first);
+                }
+                assert forall|n: int| 0 <= n < self.peers@.len() implies self.peer_in_time(n, first) by {
+                    assert(self.peer_in_time(n, before));
+                }
+            }
             k += 1;
         }
         first
+    }
+
+    /// A caller that sleeps until `at` is in time for every attempt to connect and for every connection.
+    pub closed spec fn in_time(self, at: Option<u64>) -> bool {
+        &&& forall|n: int| 0 <= n < self.peers@.len() ==> self.peer_in_time(n, at)
+        &&& forall|n: int| 0 <= n < self.held@.len() ==> (#[trigger] self.held@[n]).session.in_time(at)
+    }
+
+    spec fn peer_in_time(self, n: int, at: Option<u64>) -> bool {
+        &&& forall|t: u64| #[trigger] self.peers@[n].handshake.due_at(t) ==> at is Some && at->0 <= t
+        &&& self.spec_later_deadline(n) matches Some(t) ==> at is Some && at->0 <= t
+    }
+
+    spec fn spec_later_deadline(self, n: int) -> Option<u64> {
+        match (self.peers@[n].later, self.config.connect_timeout) {
+            (Some((_, since)), Some(wait)) => Some(after_spec(since, wait)),
+            _ => None,
+        }
     }
 
     /// Does what is due. Calling it too early or too often does no harm.
@@ -830,8 +888,9 @@ impl<A: Copy + PartialEq> Endpoint<A> {
     // ---- Inside ----
 
     /// When a `connect` fails that waits for the end of the old connection.
-    fn later_deadline(&self, i: usize) -> Option<u64>
+    fn later_deadline(&self, i: usize) -> (r: Option<u64>)
         requires self.wf(), i < self.peers@.len(),
+        ensures r == self.spec_later_deadline(i as int),
     {
         match (&self.peers[i].later, self.config.connect_timeout) {
             (Some((_, since)), Some(wait)) => Some(after(*since, wait)),

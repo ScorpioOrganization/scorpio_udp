@@ -335,7 +335,7 @@ impl Socket {
         let address = canonical(address);
         let shared = &*self.owner.0;
         let dial = shared.call(|state, now| {
-            if state.ended {
+            if state.ended || state.stop {
                 return None;
             }
             let dial = Arc::clone(routes(state).dials.entry(address).or_default());

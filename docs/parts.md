@@ -19,6 +19,7 @@ This page says who owns what.
 | Module | Owns | Does not know |
 |---|---|---|
 | `wire`, `seq`, `fragment` | packet format, numbers, cutting | state |
+| `cobs` | the bytes of a frame on a link without packets, such as a serial port | check sums, where a frame starts |
 | `reassembly` | receive window of one stream | QoS, FIN, timers |
 | `receive` | QoS rules for received messages, reassembly_timeout | packets, epochs |
 | `send` | queue of one stream, cutting, what is acknowledged, what must be sent again, QoS rules for replacing | packets, priorities |
@@ -50,7 +51,8 @@ stream number, epoch, and what it was (OPEN, REFUSE, FIN, DONE, RESET, WINDOW, o
 - `delivery_check` proves for both together that each message comes out as it went in, RELIABLE_ORDERED without a gap.
   A finished receiver has every accepted message in the two modes that lose nothing, and the newest one in
   RELIABLE_LATEST_ONLY.
-- Not proven, only tested: `fragment` never blames a correct peer (P18).
+- It also proves that a correct peer is never blamed (P18): what `send` cuts and sends, in any order and any number of
+  times, is never an error for `receive`, as long as it stays below a limit that `flow` gave.
 
 **`stream`.** Every call can return one `Notice`, which `endpoint` acts on at once.
 - `wanted()` gives the next control frame, `sent(kind)` says that it is in a packet. The record in `history` is stream
@@ -107,9 +109,11 @@ fragment received and every message taken. The record in `history` is stream num
   packet costs the same with one stream and with 350.
 - An ACK that is due goes out first, an ACK that can wait goes behind the data if there is room.
 - A packet is counted in `history` in the same step in which it is written, so `transmit` must be followed by sending it.
-- What is proven here is that no input and no order of calls can cause a panic or break a condition of a part. That the
-  parts work together is tested: `tests/endpoint_random.rs` runs two applications on a bad network and checks P4 to P7,
-  P13, P14, P16, P18, P19 and P21.
+- What is proven here is that no input and no order of calls can cause a panic or break a condition of a part, and that
+  nothing that waits is forgotten: when a stream has a timer, a control frame or data that may go out, the scheduler, the
+  queue and the deadlines of `session` and `endpoint` know it.
+- That the parts work together is tested: `tests/endpoint_random.rs` runs two applications on a bad network and checks
+  P4 to P7, P13, P14, P16, P18, P19 and P21.
 
 **Async layer and transports.** They see only datagrams: `receive(now, address, bytes)`, `transmit(now, buffer)` that
 fills one or several packets into a buffer, `deadline()`, and events to poll.

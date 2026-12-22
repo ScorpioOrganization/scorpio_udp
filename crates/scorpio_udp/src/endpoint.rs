@@ -75,7 +75,7 @@ pub(crate) struct State {
     /// With a [`Socket`](crate::socket::Socket) the events go to its parts instead.
     pub(crate) routes: Option<Routes>,
     /// Nobody uses the endpoint any more, or [`Endpoint::shutdown`] was called.
-    stop: bool,
+    pub(crate) stop: bool,
     /// The driver has ended.
     pub(crate) ended: bool,
     error: Option<io::Error>,
@@ -279,15 +279,19 @@ impl Endpoint {
 
     /// Wants a connection. The answer is [`Event::Connected`](core::Event::Connected), also when there is one already,
     /// or [`Event::ConnectFailed`](core::Event::ConnectFailed). If the old one closes just now, the new one comes after
-    /// it. After an error of the transport it always fails.
+    /// it. After [`Endpoint::shutdown`] or an error of the transport it always
+    /// fails.
     ///
     /// An IPv4 address that is written as an IPv6 one, such as `::ffff:10.0.0.1`, is the IPv4 address, also in the events.
     pub fn connect(&self, address: SocketAddr) {
         let address = canonical(address);
         self.call(|state, now| {
-            if state.ended && !state.deaf {
-                state.events.push_back(Event::ConnectFailed { address, reason: None });
-                self.owner.0.news.notify_one();
+            // While the last packets go out, nobody would end a new connection.
+            if state.ended || state.stop {
+                if !state.deaf {
+                    state.events.push_back(Event::ConnectFailed { address, reason: None });
+                    self.owner.0.news.notify_one();
+                }
                 return;
             }
             state.connect(now, address);
@@ -580,12 +584,17 @@ impl<T: Transport> Link<'_, T> {
     /// Receives and runs timers while the link takes nothing.
     async fn meanwhile(&self, work: impl Future<Output = io::Result<()>>, received: &mut RecvBatch) -> io::Result<()> {
         let mut work = pin!(work);
+        // Not started again by datagrams, or a busy peer would keep the timers from running.
+        let mut pause = pin!(tokio::time::sleep(BLOCKED_GAP));
         loop {
             tokio::select! {
                 biased;
                 r = &mut work => return r,
+                () = &mut pause => {
+                    self.on_timer();
+                    pause.as_mut().reset(Instant::now() + BLOCKED_GAP);
+                }
                 r = self.transport.recv(received) => { r?; self.receive(received); }
-                () = tokio::time::sleep(BLOCKED_GAP) => self.on_timer(),
             }
         }
     }
@@ -596,6 +605,8 @@ impl<T: Transport> Link<'_, T> {
         let now = self.shared.now();
         if state.stop && !*stopping {
             *stopping = true;
+            // Nobody would tell a new one about the end.
+            state.core.stop_accepting();
             state.core.end_all(now, Cause::Closed);
         }
         // With always something to send this is the only place where they run.

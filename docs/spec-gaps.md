@@ -5,6 +5,7 @@ What the v2 spec leaves open, and how the code reads it. Many of the places in t
 
 | Section | Open question | The code |
 |---|---|---|
+| 3.2 | More than one ACK in a packet | the first counts, the others are ignored. A correct peer sends one, and a hostile one could make this side work for 16 ms with one packet |
 | 5.3 | Both sides announce idle_timeout, but not what for | the smaller value counts on both sides, so they give up at the same time (as in RFC 9000, 10.1) |
 | 5.3 | A lost PING is not resent. When does the next one come? | after another fifth of idle_timeout without a packet, so 4 of them before the end |
 | 5.2 | An own INIT comes back after its connection was confirmed | dropped, like before |

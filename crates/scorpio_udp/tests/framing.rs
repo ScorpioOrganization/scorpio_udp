@@ -97,3 +97,15 @@ proptest! {
         prop_assert_eq!(decode(&mut FrameDecoder::new(800), &encode_frame(&datagram)), [datagram]);
     }
 }
+
+/// Zeros make a frame shorter than the longest one of its size, so the size of the frame does not tell.
+#[test]
+fn a_datagram_that_is_too_large_is_dropped_also_when_its_frame_is_not() {
+    let largest = max_datagram_in(max_frame_size(300));
+    let frame = encode_frame(&vec![0; largest + 1]);
+    assert!(frame.len() <= max_frame_size(largest));
+    let mut decoder = FrameDecoder::new(largest);
+    assert_eq!(decode(&mut decoder, &frame), Vec::<Vec<u8>>::new());
+    assert_eq!(decoder.corrupted(), 1);
+    assert_eq!(decode(&mut decoder, &encode_frame(&vec![0; largest])), [vec![0; largest]]);
+}
