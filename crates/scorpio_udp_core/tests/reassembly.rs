@@ -16,7 +16,7 @@ fn put(b: &mut Reassembly, seq: u64, text: &str) -> Insert {
 }
 
 fn take(b: &mut Reassembly, start: u64) -> Option<String> {
-    b.take(start).map(|m| String::from_utf8(m).unwrap())
+    b.take(start).map(|m| String::from_utf8(m.payload).unwrap())
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn two_messages_are_never_joined() {
 fn empty_message() {
     let mut b = buffer(2);
     assert_eq!(b.insert(0, 0, true, true, b""), Insert::Complete(0));
-    assert_eq!(b.take(0), Some(vec![]));
+    assert_eq!(b.take(0).unwrap().payload, []);
     for (first, last) in [(false, false), (true, false), (false, true)] {
         assert_eq!(buffer(2).insert(0, 0, first, last, b""), Insert::Invalid);
     }
@@ -117,7 +117,7 @@ fn flags_that_do_not_fit() {
         put(&mut b, 0, "<a");
         b.insert(0, 4, true, true, b"b");
         assert_eq!(put(&mut b, seq, text) != Insert::Invalid, ok, "{seq} {text}");
-        assert_eq!(b.take(4).unwrap(), b"b");
+        assert_eq!(b.take(4).unwrap().payload, b"b");
     }
     // A last fragment is not followed by the middle of a message.
     let mut b = buffer(8);
@@ -243,7 +243,7 @@ fn message_as_large_as_the_window() {
         let done = b.insert(0, seq, seq == 0, seq == n - 1, &[seq as u8, 1]);
         assert_eq!(done, if seq == 0 { Insert::Complete(0) } else { Insert::Stored });
     }
-    let m = b.take(0).unwrap();
+    let m = b.take(0).unwrap().payload;
     assert_eq!(m.len(), 2 * n as usize);
     assert!(m.chunks(2).enumerate().all(|(i, c)| c == [i as u8, 1]));
     assert_eq!(b.base(), n);
@@ -359,7 +359,7 @@ proptest! {
             prop_assert_ne!(result, Insert::Invalid);
             let start = if let Insert::Complete(start) = result { start } else { q as u64 };
             if what < 11 {
-                let got = b.take(start);
+                let got = b.take(start).map(|m| m.payload);
                 prop_assert_eq!(&got, &model.take(start));
                 prop_assert!(got.is_some() || !matches!(result, Insert::Complete(_)));
                 if let Some(m) = got {

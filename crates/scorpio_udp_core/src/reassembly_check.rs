@@ -1,7 +1,6 @@
 //! Proof only: a caller that knows nothing but the contracts of [`crate::reassembly`] gets P4 and P5 from them.
 
 use crate::reassembly::*;
-use alloc::vec::Vec;
 use vstd::prelude::*;
 
 verus! {
@@ -44,24 +43,18 @@ fn skip_to(w: &mut Reassembly, to: u64, Ghost(sent): Ghost<spec_fn(int) -> SlotV
 /// `x..=y` is the sent message that number `start` belongs to. What comes out is this message and nothing else (P4).
 /// It was not finished before and is finished now, and nothing makes it unfinished again, so it comes once (P5).
 fn take(w: &mut Reassembly, start: u64, Ghost(sent): Ghost<spec_fn(int) -> SlotV>, Ghost(x): Ghost<int>,
-    Ghost(y): Ghost<int>) -> (r: Option<Vec<u8>>)
+    Ghost(y): Ghost<int>) -> (r: Option<Message>)
     requires from_sent(*old(w), sent), complete(sent, x, y), x <= start <= y,
     ensures
         from_sent(*final(w), sent), keeps_finished(old(w).at(), final(w).at()),
-        r matches Some(m) ==> start == x && m@ == join(sent, x, y + 1)
+        r matches Some(m) ==> start == x && m.payload@ == join(sent, x, y + 1)
             && !(old(w).slot(x) is Finished) && final(w).slot(x) is Finished,
 {
     let ghost before = *w;
     let r = w.take(start);
     proof {
         if r is Some {
-            let m = r->0;
-            let z = choose|z: int| {
-                &&& #[trigger] complete(before.at(), start as int, z)
-                &&& m@ == join(before.at(), start as int, z + 1)
-                &&& forall|q: int| #[trigger] w.slot(q)
-                    == if start <= q <= z { SlotV::Finished } else { before.slot(q) }
-            };
+            let z = r->0.end - 1;
             assert forall|q: int| #[trigger] before.at()(q) is Held implies before.at()(q) == sent(q) by {
                 assert(before.at()(q) == before.slot(q));
             }
