@@ -1,7 +1,6 @@
 # ScorpioUdp Rust core: design
 
-Status: approved on 2026-12-22, with Verus. Protocol source: `spec.md`, with the changes in
-`spec-gaps.md`.
+Status: approved on 2026-12-22, with Verus. The protocol is in [spec.md](spec.md).
 
 ## Intent
 
@@ -65,9 +64,9 @@ Creusot (Why3) and Aeneas with Lean were compared on paper only.
     depend on the size of its message. A gap costs one empty slot for each missing number, once.
   - Memory follows the disorder and not the size of the window. It is given back when a large window is empty.
   - `front` tells what `base` waits for and since when. Messages are given up only from the front: a silent message
-    waits while an older one still arrives. The spec text does not say this.
-  - `Invalid` is more strict than the text of the spec: a fragment that is not a first one directly behind a delivered
-    message, or at the start of a stream, is also an error of the peer. Otherwise the stream would wait forever.
+    waits while an older one still arrives.
+  - `Invalid` is also a fragment that is not a first one directly behind a delivered message, or at the start of a
+    stream. It is an error of the peer. Otherwise the stream would wait forever.
 
 `parts.md` says how the later parts fit together. They follow `(state, event, now) -> (state, packets, notifications, next deadline)`. The async layer sleeps
 until the next deadline or packet, which removes the polling that costs CPU today.
@@ -84,5 +83,5 @@ neither can cross the border as it is. Users of the bindings work with streams a
 ## Rules
 
 - No `unsafe`, no panics, no dependencies in the core except `vstd`.
-- Every value that the spec marks as a guess carries the comment `SPEC-GUESS` with its section.
+- Most values that the spec marks as a guess carry the comment `SPEC-GUESS` with its section.
 - Exact bytes and random packets are also tested, so a plain `cargo test` catches most regressions.

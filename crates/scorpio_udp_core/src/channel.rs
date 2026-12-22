@@ -95,6 +95,7 @@ pub enum StreamEvent {
         /// Why.
         end: Ended,
         /// How many own messages the application of the peer may not have. It can be too high, never too low.
+        /// In the best-effort modes only messages that never started to be sent are counted.
         unconfirmed: usize,
     },
 }

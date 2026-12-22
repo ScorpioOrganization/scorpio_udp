@@ -1,4 +1,4 @@
-//! ScorpioUdp over a pair of RFD868x or RFD900x radio modems, the link of `RADIO_LINK.md` in scorpio_utils.
+//! ScorpioUdp over a pair of RFD868x or RFD900x radio modems, see `docs/radio_modems.md`.
 
 pub mod framing;
 pub mod link;

@@ -1,20 +1,23 @@
 # scorpio_udp
 
-The Rust version of ScorpioUdp: messages over UDP or a radio modem, in streams with different delivery modes.
+Messages over UDP or a radio modem, for links that lose packets, get slow and break. An application opens streams, each
+with its own promise: everything in order, or only the newest message, or whatever arrives. A loss on one stream never
+holds up another one. Written in Rust, with a C and C++ interface that is also a ROS 2 package.
 
-- `scorpio_udp_core` is the whole protocol without sockets, clocks or threads. `Endpoint` is its entry.
-- `scorpio_udp` runs it on tokio, see `docs/driver.md`. The transports are UDP, the RFD radio and a network in memory
-  for tests, see `docs/transports.md`.
+**Start with [docs/introduction.md](docs/introduction.md).** It explains the concepts and shows a whole conversation byte
+by byte. [docs/README.md](docs/README.md) lists everything else, [docs/spec.md](docs/spec.md) is the protocol.
 
-`docs/spec.md` is the protocol, and `docs/spec-gaps.md` lists what it leaves open and where the code differs from it.
-`docs/design.md` has the first decisions, and `docs/parts.md` says how the core is divided.
+| Crate | |
+|---|---|
+| `scorpio_udp_core` | The whole protocol without sockets, clocks or threads, proven with Verus. `Endpoint` is its entry |
+| `scorpio_udp` | Runs it on tokio, over UDP, an RFD radio or a network in memory for tests |
+| `scorpio_udp_ffi` | The C and C++ interface, and the ROS 2 package |
 
-    ./scripts/check.sh
+    cargo run -p scorpio_udp --example hello   # two sides that greet each other
+    ./scripts/check.sh                         # format, lints, tests and proofs, needs only Docker
 
-runs format, lints, tests and proofs in Docker. Proven code is inside `verus! { }`. `ensures` says what holds
-for every input. `docs/coverage.md` explains the report about which code is covered by tests and which by proofs.
-
-`scorpio_udp_ffi` is the C and C++ interface, see `docs/bindings.md`. It is also a ROS 2 package, see `docs/packaging.md`.
+It is the successor of the ScorpioUdp in C++ in `scorpio_utils`. The two do not understand each other, see
+[docs/history.md](docs/history.md).
 
 ## Licence
 
