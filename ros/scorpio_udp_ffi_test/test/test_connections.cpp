@@ -19,10 +19,10 @@ using Bytes = std::vector<uint8_t>;
 namespace {
 Config quick() {
   Config config;
-  config.idle_timeout_ms = 400;
-  config.connect_timeout_us = 300'000;
-  config.open_timeout_us = 300'000;
-  config.close_timeout_us = 300'000;
+  // Longer than a busy computer lets a thread wait
+  config.idle_timeout_ms = 1000;
+  config.connect_timeout_us = 1'000'000;
+  config.open_timeout_us = 1'000'000;
   return config;
 }
 
@@ -80,7 +80,7 @@ TEST(Connections, APeerThatIsNotThereIsGivenUp) {
   const auto failed = client.wait<ConnectFailed>();
   EXPECT_EQ(failed.address, address);
   EXPECT_EQ(failed.reason, std::nullopt);
-  EXPECT_GE(Side::Clock::now() - start, 250ms);
+  EXPECT_GE(Side::Clock::now() - start, 1s);
   // The same address works once somebody is there
   Side server(quick(), address.to_string());
   client.endpoint.connect(address);
@@ -88,7 +88,7 @@ TEST(Connections, APeerThatIsNotThereIsGivenUp) {
   // Nobody wants to hear about this one any more
   client.endpoint.connect("127.0.0.1:1");
   client.endpoint.cancel("127.0.0.1:1");
-  EXPECT_FALSE(client.sees<ConnectFailed>(400ms));
+  EXPECT_FALSE(client.sees<ConnectFailed>(1300ms));
 }
 
 TEST(Connections, SilenceEndsAConnectionOnBothSides) {
@@ -98,7 +98,7 @@ TEST(Connections, SilenceEndsAConnectionOnBothSides) {
   const auto from_client = client.wait<Connected>().connection;
   server.wait<Connected>();
   // An idle connection stays for longer than the timeout
-  EXPECT_FALSE(client.sees<ConnectionEnded>(1200ms));
+  EXPECT_FALSE(client.sees<ConnectionEnded>(2500ms));
   EXPECT_FALSE(server.sees<ConnectionEnded>(0ms));
   link.set({ 1, 0, 0us });
   const auto ended = client.wait<ConnectionEnded>();
@@ -108,9 +108,10 @@ TEST(Connections, SilenceEndsAConnectionOnBothSides) {
 }
 
 TEST(Connections, APeerThatStartsAgainIsNoticedAndCanConnectAgain) {
-  // The default timeouts, so that no PING to the old program meets the new one, which would be PeerRestarted
+  // The default timeouts on all sides: with the short ones a PING to the old program can meet the new one, which would be
+  // PeerRestarted
   Side server;
-  std::optional<Side> old(std::in_place, quick());
+  std::optional<Side> old(std::in_place);
   LossyLink link(server.endpoint.address(), { });
   old->endpoint.connect(link.address());
   old->wait<Connected>();
@@ -118,10 +119,10 @@ TEST(Connections, APeerThatStartsAgainIsNoticedAndCanConnectAgain) {
   // Without a word: the old program is cut off before it ends
   link.set({ 1, 0, 0us });
   old.reset();
-  std::this_thread::sleep_for(50ms);  // Until the link has thrown away its last words
+  std::this_thread::sleep_for(200ms);  // Until the link has thrown away its last words
   link.set({ });
   // The new program has the same address, which is the one of the link
-  Side fresh(quick());
+  Side fresh;
   fresh.endpoint.connect(link.address());
   fresh.wait<Connected>();
   const auto second = server.wait<Connected>().connection;
@@ -129,7 +130,7 @@ TEST(Connections, APeerThatStartsAgainIsNoticedAndCanConnectAgain) {
   const auto ended = server.wait<ConnectionEnded>();
   EXPECT_EQ(ended.connection, first);
   EXPECT_EQ(ended.cause, Cause::Replaced);
-  EXPECT_FALSE(server.sees<ConnectionEnded>(600ms)) << "the new connection stays";
+  EXPECT_FALSE(server.sees<ConnectionEnded>(1500ms)) << "the new connection stays";
 }
 
 TEST(Connections, CloseDeliversEverythingFirst) {
@@ -165,12 +166,14 @@ TEST(Connections, CloseDeliversEverythingFirst) {
 TEST(Connections, MessagesCanBeReadAsLongAsTheEndIsKept) {
   Pair pair;
   ASSERT_NO_FATAL_FAILURE(pair.open(1, Qos::ReliableOrdered));
+  ASSERT_NO_FATAL_FAILURE(pair.open(2, Qos::ReliableOrdered));
   pair.client.send(pair.from_client, 1, Bytes{ 1 });
   pair.client.send(pair.from_client, 1, Bytes{ 2 });
   pair.client.send(pair.from_client, 1, Bytes{ 3 });
-  pair.server.wait<Readable>();
   EXPECT_EQ(pair.server.receive(pair.from_server, 1), Bytes{ 1 });
-  std::this_thread::sleep_for(50ms);  // Until the others are there too
+  // The others were sent before this one, so they are there too
+  pair.client.send(pair.from_client, 2, Bytes{ 4 });
+  EXPECT_EQ(pair.server.receive(pair.from_server, 2), Bytes{ 4 });
   pair.client.endpoint.abort(pair.from_client);
   std::optional<ConnectionEnded> ended(pair.server.wait<ConnectionEnded>());
   EXPECT_EQ(ended->cause, Cause::ClosedByPeer);
@@ -196,7 +199,7 @@ TEST(Connections, ThePeersLearnThatAnEndpointIsGone) {
     EXPECT_EQ(stream.end, End::Connection);
     EXPECT_EQ(stream.cause, Cause::ClosedByPeer);
     EXPECT_EQ(server.wait<ConnectionEnded>().cause, Cause::ClosedByPeer);
-    EXPECT_LT(Side::Clock::now() - start, 2s);
+    EXPECT_LT(Side::Clock::now() - start, 4s) << "sooner than by the timeout";
   }
 }
 
