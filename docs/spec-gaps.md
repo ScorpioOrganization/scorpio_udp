@@ -1,7 +1,7 @@
 # Gaps in the spec
 
-What the v2 spec leaves open, and how the code reads it. Each place in the code has a comment `SPEC-GAP` with the
-section. All of this is easy to change.
+What the v2 spec leaves open, and how the code reads it. Many of the places in the code have a comment `SPEC-GAP` or
+`SPEC-GUESS` with the section. All of this is easy to change.
 
 | Section | Open question | The code |
 |---|---|---|
@@ -22,6 +22,13 @@ section. All of this is easy to change.
 | 6.1, 9 | A fragment above the limit, but below the window of an earlier `open` of the same number that was given up | ignored. It belongs to that `open`, whose RESET is on the way. RESET(ProtocolError) would blame a correct peer (P18) |
 | 6.4, 8, 10 | A stream closes while its `stream_rate` holds back the next message for longer than close_timeout of the peer | the peer ends the stream with Timeout, because it cannot see why nothing comes. close_timeout must be longer than the time that the largest message takes at `stream_rate` |
 | 6.1 | `open` is given up while the OPEN with which the peer accepted it is on the way | that OPEN looks like a new request. If the application takes it, the stream ends soon after with PeerReset. Nothing is mixed up |
+| 8 | What counts for `stream_rate`: the bytes of the application or all bytes? | the size of all STREAM frames of the message with their headers, because this is about what the link carries |
+| 8 | `stream_rate` changes while the stream still owes time for a message that has started | the bytes that it owes stay and are paid at the new rate. Without a limit nothing is owed |
+| 8 | A level has nothing to send any more. What happens to its count for the guaranteed share? | it starts again at 0, so a level cannot save up its share |
+| 8 | A lower level sends smaller fragments than the others | it gets less than 10%, because whole fragments of the others go before it. With 1200 bytes on HIGH and 100 bytes on LOW, LOW gets about 8%, with 20 bytes about 2%. It never starves (P22) |
+| 7 | An incomplete best-effort message is silent, but an older one still gets fragments | messages are given up from the oldest on, so the silent one waits for the older one |
+| 6.3, 9 | Held neighbours must fit together. What about a fragment directly after a message that was already delivered? | the same rule: it must be a FIRST one, or the stream ends with RESET(ProtocolError), in all modes |
+| 6.3 | A WINDOW limit that is higher than a correct peer can send | it is cut to the number of fragments sent so far plus the window of the peer |
 
 ## Changes to the spec
 
