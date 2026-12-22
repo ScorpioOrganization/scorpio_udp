@@ -3,7 +3,9 @@
 //! All QoS modes use it. They differ only in when they call [`Reassembly::take`] and [`Reassembly::skip_to`].
 //!
 //! The time of a fragment does not depend on the size of its message: neighbouring fragments form a *run*, and the two
-//! ends of a run know each other. A gap costs one slot for each missing number, once. Memory follows the disorder and
+//! ends of a run know each other. A gap costs one slot for each missing number. A peer that jumps a whole window with each
+//! best-effort fragment pays with its own packets and costs us a window of slots each time: it knows the tag, so A4 of the
+//! spec covers it. Memory follows the disorder and
 //! not the size of the window, so hundreds of streams with large windows stay cheap while packets arrive in order.
 
 use alloc::collections::VecDeque;
@@ -50,6 +52,17 @@ pub enum Insert {
     Dropped,
     /// It is stored and completes the message that starts at this number, see [`Reassembly::take`].
     Complete(u64),
+}
+
+/// A message that arrived completely.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    /// Number of its first fragment.
+    pub start: u64,
+    /// Number after its last fragment.
+    pub end: u64,
+    /// Its bytes.
+    pub payload: Vec<u8>,
 }
 
 /// The receive window of one stream.
@@ -251,7 +264,23 @@ impl Reassembly {
     /// Only slots inside the window can hold something, so memory is limited (P11).
     pub proof fn held_is_in_window(self, q: int)
         requires self.wf(),
-        ensures self.slot(q) is Held ==> self.spec_base() <= q < self.spec_base() + self.spec_window(),
+        ensures
+            self.slot(q) is Held ==> self.spec_base() <= q,
+            !(self.slot(q) is Empty) ==> q < self.spec_base() + self.spec_window(),
+    {
+    }
+
+    #[doc(hidden)]
+    pub proof fn small(self)
+        requires self.wf(),
+        ensures 1 <= self.spec_window() <= 0xFFFF, 0 <= self.spec_base() <= u64::MAX,
+    {
+    }
+
+    #[doc(hidden)]
+    pub proof fn below_base(self, q: int)
+        requires q < self.spec_base(),
+        ensures self.slot(q) is Finished,
     {
     }
 
@@ -456,7 +485,7 @@ impl Reassembly {
     }
 
     /// Takes the complete message that starts at number `start`. Its fragments are finished afterwards.
-    pub fn take(&mut self, start: u64) -> (r: Option<Vec<u8>>)
+    pub fn take(&mut self, start: u64) -> (r: Option<Message>)
         requires old(self).wf(),
         ensures
             final(self).wf(),
@@ -464,11 +493,13 @@ impl Reassembly {
             final(self).spec_base() >= old(self).spec_base(),
             final(self).spec_boundary() == (old(self).spec_boundary() || final(self).spec_base() > old(self).spec_base()),
             r is None ==> *final(self) == *old(self) && forall|z: int| !#[trigger] complete(old(self).at(), start as int, z),
-            r matches Some(m) ==> exists|z: int| {
-                &&& #[trigger] complete(old(self).at(), start as int, z)
-                &&& m@ == join(old(self).at(), start as int, z + 1)
+            r matches Some(m) ==> {
+                &&& m.start == start
+                &&& start < m.end <= old(self).spec_base() + old(self).spec_window()
+                &&& complete(old(self).at(), start as int, m.end - 1)
+                &&& m.payload@ == join(old(self).at(), start as int, m.end as int)
                 &&& forall|q: int| #[trigger] final(self).slot(q)
-                    == if start <= q <= z { SlotV::Finished } else { old(self).slot(q) }
+                    == if start <= q < m.end { SlotV::Finished } else { old(self).slot(q) }
             },
             keeps_finished(old(self).at(), final(self).at()),
     {
@@ -545,7 +576,7 @@ impl Reassembly {
             }
             assert(complete(old(self).at(), start as int, far as int));
         }
-        Some(message)
+        Some(Message { start, end: far + 1, payload: message })
     }
 
     /// Gives up everything below `to`, and the rest of a message that this cuts in two.
@@ -578,7 +609,9 @@ impl Reassembly {
     /// of the message, so call it when a timer ends and not for each packet.
     pub fn front(&self) -> (r: Option<(u64, u64)>)
         requires self.wf(),
-        ensures r matches Some((end, _)) ==> end > self.spec_base(),
+        ensures
+            r matches Some((end, _)) ==> end > self.spec_base(),
+            r is None ==> forall|q: int| !(#[trigger] self.slot(q) is Held),
     {
         let n = self.slots.len();
         let mut newest = 0;
@@ -1064,7 +1097,8 @@ proof fn join_of_first(sent: spec_fn(int) -> SlotV, start: int, message: Seq<u8>
     }
 }
 
-proof fn join_same(at: spec_fn(int) -> SlotV, sent: spec_fn(int) -> SlotV, a: int, to: int)
+#[doc(hidden)]
+pub proof fn join_same(at: spec_fn(int) -> SlotV, sent: spec_fn(int) -> SlotV, a: int, to: int)
     requires forall|q: int| a <= q < to ==> #[trigger] at(q) == sent(q),
     ensures join(at, a, to) == join(sent, a, to),
     decreases to - a,
@@ -1114,6 +1148,35 @@ proof fn insert_keeps_order(old_s: Seq<Slot>, s: Seq<Slot>, base: int, boundary:
             insert_keeps_run(old_s, s, base, boundary, i, a, z, k);
         }
     }
+    insert_neighbours(old_s, s, base, boundary, i, a, z);
+    reveal(slots_ok);
+}
+
+/// The rules between neighbours and at `base` still hold after an insert.
+proof fn insert_neighbours(old_s: Seq<Slot>, s: Seq<Slot>, base: int, boundary: bool, i: int, a: int, z: int)
+    requires
+        slots_ok(old_s, base, boundary),
+        old_s.len() <= s.len(), 0 <= a <= i <= z < s.len(),
+        s.len() == old_s.len() || s.len() == i + 1,
+        i < old_s.len() ==> old_s[i] is Empty,
+        held(s, i),
+        s[i]->Held_payload@.len() == 0 ==> first(s, i) && last(s, i),
+        i == 0 && boundary ==> first(s, i),
+        i > 0 && held(old_s, i - 1) ==> last(old_s, i - 1) == first(s, i),
+        i > 0 && i - 1 < old_s.len() && old_s[i - 1] is Finished ==> first(s, i),
+        held(old_s, i + 1) ==> first(old_s, i + 1) == last(s, i),
+        i + 1 < old_s.len() && old_s[i + 1] is Finished ==> last(s, i),
+        if held(old_s, i - 1) && !first(s, i) { a == far(old_s, i - 1) - base } else { a == i },
+        if held(old_s, i + 1) && !last(s, i) { z == far(old_s, i + 1) - base } else { z == i },
+        forall|k: int| 0 <= k < s.len() && k != i ==> (#[trigger] slot_view(s[k])) == if k < old_s.len() { slot_view(old_s[k]) } else { SlotV::Empty },
+        forall|k: int| 0 <= k < old_s.len() && k != i && k != a && k != z ==> #[trigger] s[k] == old_s[k],
+        far(s, a) == base + z, far(s, z) == base + a,
+    ensures
+        forall|k: int| 0 <= k < s.len() - 1 ==> #[trigger] neighbours_ok(s, k),
+        boundary && held(s, 0) ==> first(s, 0),
+{
+    hide(slots_ok);
+    hide(run);
     assert forall|k: int| 0 <= k < s.len() - 1 implies #[trigger] neighbours_ok(s, k) by {
         let _ = slot_view(s[k]);
         let _ = slot_view(s[k + 1]);
@@ -1124,7 +1187,6 @@ proof fn insert_keeps_order(old_s: Seq<Slot>, s: Seq<Slot>, base: int, boundary:
         let _ = slot_view(s[0]);
         if i != 0 && held(s, 0) { assert(held(old_s, 0)); }
     }
-    reveal(slots_ok);
 }
 
 /// Everything known about the slots before and after an insert.
