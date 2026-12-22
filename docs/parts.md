@@ -1,6 +1,6 @@
 # How the parts of the core fit together
 
-The parts are built separately. This page says who owns what. It is a proposal that can change until the parts meet.
+This page says who owns what.
 
 ## Rules for all parts
 
