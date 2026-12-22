@@ -1,0 +1,28 @@
+[package]
+name = "scorpio_udp"
+description = "ScorpioUdp on tokio: message streams over UDP or a radio modem"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+crc32fast = "1"
+# Without `tracing`: the crate logs nothing.
+quinn-udp = { version = "0.6", default-features = false }
+tokio = { version = "1.44", features = ["macros", "net", "sync", "time"] }
+# Without `libudev`, which only lists ports and needs a system library. Not `tokio-serial`: it also watches for room
+# to write, which wakes the program after every frame.
+mio-serial = { version = "5.0.6", default-features = false }
+
+[dev-dependencies]
+proptest = "1"
+tokio-serial = { version = "5.4", default-features = false }
+quinn-udp = { version = "0.6", default-features = false }
+tokio = { version = "1.44", features = ["io-util", "macros", "rt", "rt-multi-thread", "test-util"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
