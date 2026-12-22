@@ -22,3 +22,23 @@ section. All of this is easy to change.
 | 6.1, 9 | A fragment above the limit, but below the window of an earlier `open` of the same number that was given up | ignored. It belongs to that `open`, whose RESET is on the way. RESET(ProtocolError) would blame a correct peer (P18) |
 | 6.4, 8, 10 | A stream closes while its `stream_rate` holds back the next message for longer than close_timeout of the peer | the peer ends the stream with Timeout, because it cannot see why nothing comes. close_timeout must be longer than the time that the largest message takes at `stream_rate` |
 | 6.1 | `open` is given up while the OPEN with which the peer accepted it is on the way | that OPEN looks like a new request. If the application takes it, the stream ends soon after with PeerReset. Nothing is mixed up |
+
+## Changes to the spec
+
+Here the code does something else than the approved text, because a test showed that the text does not work.
+
+| Section | The spec | The code | Why |
+|---|---|---|---|
+| 8 | The congestion window works like NewReno: one lost packet halves it | It is halved when more than 4 packets and more than a fifth of a round trip are lost. When the round trip time shows that packets wait in a queue, one of 13 is enough. Above the point where that happened it grows by one packet for 16 acknowledged ones | On a radio a lost packet does not mean that the link is full. With 1% loss and a round trip of 40 ms the window stayed at its minimum, and 200 kB/s were left |
+| 8 | A packet is lost when one arrived that is 3 numbers later | Only time decides: 9/8 of the round trip time, or of the time that overtaken packets took lately, but not more than 9/2 of the round trip time | With jitter many packets come late. They were sent again for nothing, and each time the window got smaller |
+
+What this does not solve, with the numbers of `tests/throughput.rs` in the core:
+
+- Random loss up to about 10% and jitter are fine. From about 15% on, or when the slowest packets take many times longer
+  than the fastest, the window goes to its minimum as before. When the load is close to the speed of the link, this
+  starts between 5% and 10%.
+- A link that is overloaded for long drops 2 to 4% of all packets, and up to 5% of the urgent ones, because it does not
+  know the level. Before it was below 1%. A queue shorter than an eighth of the round trip is not noticed, then it is
+  10%. Where the speed of a link is known, `max_rate` avoids this.
+- When the way gets longer, this looks like a queue for up to 10 s.
+- On a very fast link a lost packet is sent again after 1 ms and not after three more packets.

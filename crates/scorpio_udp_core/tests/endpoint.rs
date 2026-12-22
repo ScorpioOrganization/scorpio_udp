@@ -87,7 +87,7 @@ fn a_large_message_takes_a_few_round_trips() {
 fn loss_is_repaired() {
     let (mut net, a, b) = Net::pair(4, &Config::default());
     open(&mut net, (a, b), 1, Qos::ReliableOrdered, &StreamConfig::default());
-    net.link = Link { loss: 20, twice: 10, way: 5 * MS, more: 10 * MS, speed: 0 };
+    net.link = Link { loss: 20, twice: 10, way: 5 * MS, more: 10 * MS, speed: 0, queue: u64::MAX };
     for n in 0..200 {
         net.side[0].send(net.now, a, 1, Arc::new(message(n, 3000))).unwrap();
     }
@@ -304,7 +304,7 @@ fn a_message_of_32_megabytes() {
     let (mut net, a, b) = Net::pair(40, &Config::default());
     let config = StreamConfig { window: 30_000, buffer: 60_000, ..StreamConfig::default() };
     open(&mut net, (a, b), 1, Qos::ReliableOrdered, &config);
-    net.link = Link { loss: 1, twice: 0, way: MS, more: 0, speed: 100_000_000 };
+    net.link = Link { loss: 1, twice: 0, way: MS, more: 0, speed: 100_000_000, queue: u64::MAX };
     let start = net.now;
     assert!(net.side[0].send(net.now, a, 1, Arc::new(message(0, 32 << 20))).is_ok());
     net.side[0].send(net.now, a, 1, Arc::new(message(1, 10))).unwrap();

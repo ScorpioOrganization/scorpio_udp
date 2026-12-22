@@ -292,6 +292,7 @@ impl<R> History<R> {
         if acked.len() > had {
             self.probes = 0;
         }
+        self.note_late(now, acked, had, rtt);
         if head.largest >= self.acked_end {
             self.acked_end = head.largest + 1;
         }
@@ -320,8 +321,26 @@ impl<R> History<R> {
         if let Some(p) = &self.slots[(head.largest - self.first) as usize] {
             if p.asks {
                 let delay = head.delay as u64 * 100;
-                rtt.sample(now.saturating_sub(p.sent_at), if delay < peer_delay { delay } else { peer_delay });
+                rtt.sample(now, now.saturating_sub(p.sent_at), if delay < peer_delay { delay } else { peer_delay });
             }
+        }
+    }
+
+    /// Packets `acked[from..]` are new. Those that a later one had overtaken show how long to wait for the others.
+    fn note_late(&self, now: u64, acked: &[Packet<R>], from: usize, rtt: &mut RoundTrip)
+        requires old(rtt).wf(),
+        ensures final(rtt).wf(),
+    {
+        let mut i = from;
+        while i < acked.len()
+            invariant rtt.wf(),
+            decreases acked.len() - i,
+        {
+            let p = &acked[i];
+            if p.asks && p.pn < self.acked_end {
+                rtt.late(now.saturating_sub(p.sent_at));
+            }
+            i += 1;
         }
     }
 
@@ -454,7 +473,10 @@ impl<R> History<R> {
         p
     }
 
-    /// A packet is lost when a later one arrived and it is 3 numbers older or was sent `delay` ago.
+    /// A packet is lost when a later one arrived and it was sent `delay` ago.
+    ///
+    /// It stops at the first one that has time left, because the packets behind it were sent later. Otherwise each
+    /// ACK would cost a look at the whole window.
     fn find_lost(&mut self, now: u64, delay: u64, lost: &mut Vec<Packet<R>>)
         requires old(self).wf(),
         ensures
@@ -471,6 +493,8 @@ impl<R> History<R> {
         self.lost_at = None;
         let mut i: usize = 0;
         while i < self.slots.len() && self.first + (i as u64) < self.acked_end
+            invariant_except_break
+                self.lost_at is None,
             invariant
                 self.wf(), self.first == old(self).first, self.slots@.len() == old(self).slots@.len(),
                 self.acked_end == old(self).acked_end, i <= self.slots@.len(),
@@ -484,14 +508,11 @@ impl<R> History<R> {
                 None => false,
                 Some(p) => {
                     let at = p.sent_at.saturating_add(delay);
-                    if self.acked_end - p.pn > 3 || at <= now {
+                    if at <= now {
                         true
                     } else {
-                        let sooner = match self.lost_at { None => true, Some(t) => at < t };
-                        if sooner {
-                            self.lost_at = Some(at);
-                        }
-                        false
+                        self.lost_at = Some(at);
+                        break;
                     }
                 }
             };

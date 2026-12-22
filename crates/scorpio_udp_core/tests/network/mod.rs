@@ -37,10 +37,12 @@ pub struct Link {
     pub more: u64,
     /// Bytes per second, 0 for no limit.
     pub speed: u64,
+    /// With a limit: how long a datagram waits at most before its turn. One that had to wait longer is lost.
+    pub queue: u64,
 }
 
 impl Link {
-    pub const GOOD: Link = Link { loss: 0, twice: 0, way: 5 * MS, more: 0, speed: 0 };
+    pub const GOOD: Link = Link { loss: 0, twice: 0, way: 5 * MS, more: 0, speed: 0, queue: u64::MAX };
 }
 
 pub struct Net {
@@ -57,6 +59,10 @@ pub struct Net {
     pub log: Vec<(u64, u8, u8, Vec<u8>)>,
     /// How often the clock moved.
     pub steps: u64,
+    /// Until then the link holds everything back.
+    pub stalled: u64,
+    /// Datagrams that found the queue full.
+    pub dropped: u64,
 }
 
 impl Net {
@@ -72,6 +78,8 @@ impl Net {
             events: vec![vec![]; sides],
             log: vec![],
             steps: 0,
+            stalled: 0,
+            dropped: 0,
         };
         for _ in 0..10 {
             net.dice.next();
@@ -82,9 +90,13 @@ impl Net {
     /// A datagram starts its way.
     pub fn put(&mut self, from: u8, to: u8, bytes: Vec<u8>) {
         self.log.push((self.now, from, to, bytes.clone()));
-        let mut start = self.now;
+        let mut start = self.now.max(self.stalled);
         if let Some(time) = (bytes.len() as u64 * SECOND).checked_div(self.link.speed) {
             let free = self.free_at.entry((from, to)).or_default();
+            if free.saturating_sub(start) > self.link.queue {
+                self.dropped += 1;
+                return;
+            }
             start = start.max(*free) + time;
             *free = start;
         }
