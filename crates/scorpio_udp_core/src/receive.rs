@@ -79,6 +79,37 @@ pub open spec fn holds_sent(w: Reassembly, sent: spec_fn(int) -> SlotV) -> bool 
     forall|q: int| #[trigger] w.slot(q) is Held ==> w.slot(q) == sent(q)
 }
 
+/// Fragment `q` and the next one fit together: a message starts exactly after another one ended.
+#[doc(hidden)]
+pub open spec fn next_fits(sent: spec_fn(int) -> SlotV, q: int) -> bool {
+    sent(q) is Held && sent(q + 1) is Held ==> sent(q)->Held_last == sent(q + 1)->Held_first
+}
+
+/// What a correct peer sends: whole messages, one behind the other, from number 0 on.
+#[doc(hidden)]
+pub open spec fn well_cut(sent: spec_fn(int) -> SlotV) -> bool {
+    &&& sent(0) is Held ==> sent(0)->Held_first
+    &&& forall|q: int| #[trigger] next_fits(sent, q)
+    &&& forall|q: int| #[trigger] sent(q) is Held && sent(q)->Held_payload.len() == 0 ==>
+        sent(q)->Held_first && sent(q)->Held_last
+}
+
+/// If fragment `q` is finished, then so is its whole message.
+spec fn finished_whole(w: Reassembly, sent: spec_fn(int) -> SlotV, q: int) -> bool {
+    w.slot(q) is Finished ==> {
+        &&& sent(q) is Held
+        &&& sent(q)->Held_first || w.slot(q - 1) is Finished
+        &&& sent(q)->Held_last || w.slot(q + 1) is Finished
+    }
+}
+
+/// From `base` on only whole messages are finished, and the window knows rightly that a message ends below `base`.
+spec fn aligned(w: Reassembly, sent: spec_fn(int) -> SlotV) -> bool {
+    &&& forall|q: int| q >= w.spec_base() ==> #[trigger] finished_whole(w, sent, q)
+    &&& w.spec_boundary() && w.spec_base() > 0 ==>
+        sent(w.spec_base() - 1) is Held && sent(w.spec_base() - 1)->Held_last
+}
+
 /// The log and the window agree.
 spec fn log_ok(log: Seq<Message>, w: Reassembly, qos: Qos) -> bool {
     &&& w.wf()
@@ -168,7 +199,15 @@ impl Receive {
     /// The peer kept to one sequence of messages, and nothing else came out (P4).
     #[doc(hidden)]
     pub closed spec fn honest(self, sent: spec_fn(int) -> SlotV) -> bool {
-        holds_sent(self.window, sent) && all_sent(self.log@, sent)
+        &&& holds_sent(self.window, sent) && all_sent(self.log@, sent)
+        &&& aligned(self.window, sent)
+        &&& self.highest > 0 ==> sent(self.highest - 1) is Held
+    }
+
+    /// The send limit allows the peer to use this number.
+    #[doc(hidden)]
+    pub open spec fn allows(self, seq: int) -> bool {
+        exists|u: int| #[trigger] self.is_taken(u) && seq < u + self.spec_window()
     }
 
     /// The application took everything below `u`, or it was dropped.
@@ -232,6 +271,9 @@ impl Receive {
         assert forall|q: int| #[trigger] self.window.slot(q) is Held implies self.window.slot(q) == more(q) by {
             assert(sent(q) is Held);
         }
+        assert forall|q: int| q >= self.window.spec_base() implies #[trigger] finished_whole(self.window, more, q) by {
+            assert(finished_whole(self.window, sent, q));
+        }
     }
 
     #[doc(hidden)]
@@ -248,6 +290,21 @@ impl Receive {
             complete(sent, self.log()[i].start as int, self.log()[i].end - 1),
             self.log()[i].payload@ == join(sent, self.log()[i].start as int, self.log()[i].end as int),
     {
+    }
+
+    #[doc(hidden)]
+    pub proof fn keeps_taken(self, old: Self, u: int)
+        requires self.follows(old), old.is_taken(u),
+        ensures self.is_taken(u),
+    {
+    }
+
+    #[doc(hidden)]
+    pub proof fn starts_untaken(self)
+        requires self.wf(), self.log().len() == 0,
+        ensures self.is_taken(0),
+    {
+        self.window.small();
     }
 
     /// `None` if `window` or `depth` is 0. `depth` is the most messages that wait for the application in UNRELIABLE.
@@ -288,6 +345,11 @@ impl Receive {
             }
             assert forall|a: int, z: int| !#[trigger] complete(w.at(), a, z) by {
                 if complete(w.at(), a, z) { assert(w.at()(a) is Held); assert(w.slot(a) is Held); }
+            }
+            assert forall|sent: spec_fn(int) -> SlotV| #[trigger] r.honest(sent) by {
+                assert forall|q: int| q >= 0 implies #[trigger] finished_whole(w, sent, q) by {
+                    assert(w.slot(q) is Empty);
+                }
             }
         }
         Some(r)
@@ -332,6 +394,8 @@ impl Receive {
             r is Ahead ==> old(self).window.slot(seq as int) is Empty
                 && seq >= old(self).window.spec_base() + old(self).window.spec_window(),
             r is Dropped ==> !reliable(old(self).qos) && less(final(self).window, old(self).window),
+            r is Invalid ==> !old(self).window.fits(seq as int, first, last, payload@.len() as int)
+                && old(self).window.slot(seq as int) is Empty && seq >= old(self).window.spec_base(),
             !(r is Complete) && !in_order(old(self).qos) ==> settled(final(self).window, final(self).qos),
             r matches Insert::Complete(a) ==> {
                 &&& !in_order(old(self).qos) ==>
@@ -349,6 +413,7 @@ impl Receive {
         proof {
             let n = self.window;
             w.base_is_open();
+            if seq < w.spec_base() { w.below_base(seq as int); }
             assert(!(w.slot(seq as int) is Empty) ==> r is Duplicate);
             if reliable(self.qos) && r is Dropped { assert(first); }
             if r is Dropped {
@@ -394,6 +459,7 @@ impl Receive {
                     n.held_is_in_window(q);
                     if q != seq { assert(n.slot(q) == w.slot(q)); }
                 }
+                put_aligned(w, n, sent, seq as int, r is Dropped);
             }
         }
         r
@@ -423,6 +489,9 @@ impl Receive {
                 assert(w.at()(q) is Finished);
                 assert(n.at()(q) is Finished);
             }
+            assert forall|sent: spec_fn(int) -> SlotV| #[trigger] old(self).honest(sent) implies self.honest(sent) by {
+                skip_aligned(w, n, sent);
+            }
         }
     }
 
@@ -441,6 +510,7 @@ impl Receive {
             final(self).wf_inside(), final(self).window == old(self).window, final(self).log == old(self).log,
             final(self).qos == old(self).qos, final(self).last == old(self).last, final(self).timer == old(self).timer,
             final(self).depth == old(self).depth, final(self).timeout == old(self).timeout,
+            final(self).highest == old(self).highest,
             lossless(old(self).qos) ==> *final(self) == *old(self),
             final(self).spec_position() >= old(self).spec_position(),
             forall|u: int| old(self).is_taken(u) ==> #[trigger] final(self).is_taken(u),
@@ -461,7 +531,7 @@ impl Receive {
                 self.waiting.spec_fragments() <= 2 * self.window.spec_window(),
                 self.window == old(self).window, self.log == old(self).log, self.qos == old(self).qos,
                 self.last == old(self).last, self.timer == old(self).timer, self.depth == old(self).depth,
-                self.timeout == old(self).timeout,
+                self.timeout == old(self).timeout, self.highest == old(self).highest,
                 self.spec_position() >= old(self).spec_position(),
                 forall|u: int| old(self).is_taken(u) ==> #[trigger] self.is_taken(u),
             decreases self.waiting.messages().len(),
@@ -487,7 +557,7 @@ impl Receive {
         ensures
             final(self).wf_inside(), final(self).follows(*old(self)), final(self).last == old(self).last,
             final(self).timer == old(self).timer, final(self).depth == old(self).depth,
-            final(self).timeout == old(self).timeout,
+            final(self).timeout == old(self).timeout, final(self).highest == old(self).highest,
             less(final(self).window, old(self).window),
             lossless(old(self).qos) ==> final(self).spec_position() == old(self).spec_position(),
             !r ==> *final(self) == *old(self) && forall|z: int| !#[trigger] complete(old(self).window.at(), start as int, z),
@@ -506,8 +576,13 @@ impl Receive {
         proof {
             taken(log, w, middle, self.window, self.qos, m);
             assert forall|sent: spec_fn(int) -> SlotV| #[trigger] old(self).honest(sent) implies
-                holds_sent(self.window, sent) && all_sent(log.push(m), sent) by {
+                holds_sent(self.window, sent) && all_sent(log.push(m), sent) && aligned(self.window, sent) by {
                 is_sent(w, sent, m);
+                take_aligned(w, middle, sent, m);
+                assert forall|q: int| #[trigger] middle.slot(q) is Held implies middle.slot(q) == sent(q) by {
+                    assert(middle.slot(q) == w.slot(q));
+                }
+                skip_aligned(middle, self.window, sent);
             }
         }
         let ghost waiting = self.waiting.messages();
@@ -546,6 +621,7 @@ impl Receive {
         requires old(self).wf_inside(), settled(old(self).window, old(self).qos),
         ensures final(self).wf(), final(self).follows(*old(self)), final(self).last == old(self).last,
             final(self).log == old(self).log, final(self).waiting == old(self).waiting, final(self).window == old(self).window,
+            final(self).highest == old(self).highest,
     {
         hide(log_ok);
         if self.timer.is_none() && !self.is_reliable() {
@@ -564,6 +640,11 @@ impl Receive {
             lossless(old(self).spec_qos()) ==> final(self).position() == old(self).position(),
             forall|sent: spec_fn(int) -> SlotV| #[trigger] old(self).honest(sent)
                 && sent(seq as int) == (SlotV::Held { first, last, payload: payload@ }) ==> final(self).honest(sent),
+            // P18: a correct peer is never blamed.
+            forall|sent: spec_fn(int) -> SlotV| #[trigger] old(self).honest(sent) && well_cut(sent)
+                && sent(seq as int) == (SlotV::Held { first, last, payload: payload@ }) && seq < u64::MAX
+                && (old(self).spec_last() matches Some(l) ==> seq < l)
+                && (reliable(old(self).spec_qos()) ==> old(self).allows(seq as int)) ==> r is Ok,
     {
         hide(log_ok);
         hide(complete);
@@ -583,18 +664,32 @@ impl Receive {
                 }
             }
         }
-        proof { self.window.small(); }
+        proof {
+            self.window.small();
+            if seq < self.window.spec_base() { self.window.below_base(seq as int); }
+        }
         let mut result = self.put(now, seq, first, last, payload);
+        let ghost mut tried = *old(self);
         if let Insert::Ahead = result {
             if keep {
                 return Err(Broken);
             }
             self.give_up(seq - (self.window.window() as u64 - 1));
+            proof { tried = *self; }
             result = self.put(now, seq, first, last, payload);
         }
         match result {
             Insert::Duplicate => return Ok(()),
-            Insert::Ahead | Insert::Invalid => return Err(Broken),
+            Insert::Ahead | Insert::Invalid => {
+                proof {
+                    assert forall|sent: spec_fn(int) -> SlotV| #[trigger] old(self).honest(sent) && well_cut(sent)
+                        && sent(seq as int) == (SlotV::Held { first, last, payload: payload@ }) implies false by {
+                        assert(tried.honest(sent));
+                        sent_fits(tried.window, sent, seq as int);
+                    }
+                }
+                return Err(Broken);
+            }
             _ => {}
         }
         if seq >= self.highest {
@@ -643,6 +738,10 @@ impl Receive {
             r is Ok ==> final(self).spec_last() == Some(last),
             old(self).spec_last() matches Some(l) ==> final(self).spec_last() == Some(l),
             forall|sent: spec_fn(int) -> SlotV| #[trigger] old(self).honest(sent) ==> final(self).honest(sent),
+            // P18: `last` is above everything that was sent, and always the same.
+            forall|sent: spec_fn(int) -> SlotV| #[trigger] old(self).honest(sent)
+                && (forall|q: int| #[trigger] sent(q) is Held ==> q < last)
+                && (old(self).spec_last() matches Some(l) ==> l == last) ==> r is Ok,
     {
         hide(log_ok);
         if let Some(l) = self.last {
@@ -798,6 +897,99 @@ proof fn delivered_all(n: Reassembly, w: Reassembly, qos: Qos, start: int)
             assert(n.slot(q) is Held);
         }
         assert(complete(w.at(), a, z));
+    }
+}
+
+/// A fragment of a correct peer fits next to what is here.
+proof fn sent_fits(w: Reassembly, sent: spec_fn(int) -> SlotV, seq: int)
+    requires
+        w.wf(), holds_sent(w, sent), aligned(w, sent), well_cut(sent), sent(seq) is Held,
+        w.slot(seq) is Empty, seq >= w.spec_base(),
+    ensures
+        w.fits(seq, sent(seq)->Held_first, sent(seq)->Held_last, sent(seq)->Held_payload.len() as int),
+{
+    w.small();
+    assert(next_fits(sent, seq - 1));
+    assert(next_fits(sent, seq));
+    if seq > w.spec_base() { assert(finished_whole(w, sent, seq - 1)); }
+    assert(finished_whole(w, sent, seq + 1));
+}
+
+/// Storing a fragment, or giving it up with the slots behind it, cuts no message that is finished.
+proof fn put_aligned(w: Reassembly, n: Reassembly, sent: spec_fn(int) -> SlotV, seq: int, dropped: bool)
+    requires
+        w.wf(), n.wf(), holds_sent(w, sent), aligned(w, sent), sent(seq) is Held,
+        !dropped ==> n.spec_base() == w.spec_base() && n.spec_boundary() == w.spec_boundary()
+            && forall|q: int| q != seq ==> #[trigger] n.slot(q) == w.slot(q),
+        !dropped ==> n.slot(seq) == w.slot(seq) || w.slot(seq) is Empty && n.slot(seq) is Held,
+        dropped ==> {
+            &&& w.slot(seq) is Empty && seq == w.spec_base() && n.spec_base() > seq
+            &&& forall|q: int| q >= n.spec_base() ==> #[trigger] n.slot(q) == w.slot(q)
+            &&& n.spec_boundary() == if n.spec_base() == seq + 1 { sent(seq)->Held_last } else {
+                message_ends(w.slot(n.spec_base() - 1))
+            }
+        },
+    ensures aligned(n, sent),
+{
+    n.base_is_open();
+    assert forall|q: int| q >= n.spec_base() implies #[trigger] finished_whole(n, sent, q) by {
+        assert(finished_whole(w, sent, q));
+        assert(q != seq ==> n.slot(q) == w.slot(q));
+        assert(q + 1 != seq ==> n.slot(q + 1) == w.slot(q + 1));
+        if q > n.spec_base() { assert(q - 1 != seq ==> n.slot(q - 1) == w.slot(q - 1)); }
+        if q == n.spec_base() { assert(!(n.slot(q) is Finished)); }
+    }
+    if dropped {
+        w.small();
+        let b = n.spec_base();
+        if b != seq + 1 {
+            assert(finished_whole(w, sent, b - 1));
+            assert(n.slot(b) == w.slot(b));
+        }
+    }
+}
+
+/// Moving `base` keeps it, wherever it stops.
+proof fn skip_aligned(w: Reassembly, n: Reassembly, sent: spec_fn(int) -> SlotV)
+    requires
+        w.wf(), n.wf(), holds_sent(w, sent), aligned(w, sent), n.spec_base() >= w.spec_base(),
+        n.spec_base() == w.spec_base() ==> n == w,
+        n.spec_base() > w.spec_base() ==> n.spec_boundary() == message_ends(w.slot(n.spec_base() - 1)),
+        forall|q: int| q >= n.spec_base() ==> #[trigger] n.slot(q) == w.slot(q),
+    ensures aligned(n, sent),
+{
+    let b = n.spec_base();
+    if b > w.spec_base() {
+        n.base_is_open();
+        assert forall|q: int| q >= b implies #[trigger] finished_whole(n, sent, q) by {
+            assert(finished_whole(w, sent, q));
+            assert(n.slot(q) == w.slot(q) && n.slot(q + 1) == w.slot(q + 1));
+            if q > b { assert(n.slot(q - 1) == w.slot(q - 1)); }
+        }
+        assert(finished_whole(w, sent, b - 1));
+        assert(n.slot(b) == w.slot(b));
+    }
+}
+
+/// Taking a whole message finishes a whole message.
+proof fn take_aligned(w: Reassembly, n: Reassembly, sent: spec_fn(int) -> SlotV, m: Message)
+    requires
+        w.wf(), n.wf(), aligned(w, sent), complete(sent, m.start as int, m.end - 1), m.start < m.end,
+        n.spec_base() >= w.spec_base(),
+        n.spec_boundary() == (w.spec_boundary() || n.spec_base() > w.spec_base()),
+        forall|q: int| #[trigger] n.slot(q) == if m.start <= q < m.end { SlotV::Finished } else { w.slot(q) },
+    ensures aligned(n, sent),
+{
+    n.base_is_open();
+    w.small();
+    assert forall|q: int| q >= w.spec_base() implies #[trigger] finished_whole(n, sent, q) by {
+        assert(finished_whole(w, sent, q));
+        if m.start <= q < m.end { assert(sent(q) is Held); }
+    }
+    let b = n.spec_base();
+    if b > w.spec_base() {
+        n.below_base(b - 1);
+        assert(finished_whole(n, sent, b - 1));
     }
 }
 

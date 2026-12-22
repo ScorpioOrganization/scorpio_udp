@@ -2,13 +2,14 @@
 
 use std::io;
 use std::net::SocketAddr;
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use scorpio_udp::endpoint::{
-    start, Cause, Config, ConnectionId, End, Ended, Endpoint, Event, Events, Payload, Qos, SendError, StreamConfig,
-    StreamEvent,
+    start, Cause, Config, ConnectionId, End, Ended, Endpoint, Event, Events, Level, Params, Payload, Qos, Reason,
+    SendError, StreamConfig, StreamEvent,
 };
 use scorpio_udp::memory::{Faults, MemoryNetwork, MemoryTransport};
 use scorpio_udp::transport::{RecvBatch, Transmit, Transport};
@@ -17,6 +18,7 @@ use tokio::time::{sleep, timeout, Instant};
 
 const MINUTE: Duration = Duration::from_secs(60);
 const MS: Duration = Duration::from_millis(1);
+const SECOND: Duration = Duration::from_secs(1);
 
 fn addr(n: u16) -> SocketAddr {
     SocketAddr::from(([10, 0, 0, 1], n))
@@ -294,6 +296,80 @@ async fn a_link_that_takes_nothing_does_not_stop_the_rest() {
     // And the end of the program does not wait for it.
     a.endpoint.connect(addr(3));
     timeout(Duration::from_secs(2), a.endpoint.shutdown()).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn timers_run_while_a_link_takes_nothing_and_datagrams_keep_coming() {
+    let net = MemoryNetwork::new(17);
+    let (transport, mut a, _b) = moody_pair(&net).await;
+    transport.stuck.store(true, Ordering::Relaxed);
+    let start = Instant::now();
+    a.endpoint.connect(addr(9));
+    // More often than the pause between the timers.
+    let stranger = net.endpoint(addr(7));
+    tokio::spawn(async move {
+        loop {
+            stranger.send(Transmit::single(addr(1), &[1, 2, 3])).await.unwrap();
+            sleep(3 * MS).await;
+        }
+    });
+    while !matches!(a.next().await, Event::ConnectFailed { .. }) {}
+    let time = start.elapsed();
+    assert!((4900 * MS..5100 * MS).contains(&time), "{time:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn nobody_new_gets_in_while_the_endpoint_ends() {
+    let net = MemoryNetwork::new(18);
+    let (a, events) = start(Slow { inner: net.endpoint(addr(1)), in_send: true }, &Config::default()).unwrap();
+    let mut others = Vec::new();
+    for n in 2..42 {
+        let mut other = start(net.endpoint(addr(n)), &Config::default()).unwrap();
+        other.0.connect(addr(1));
+        let event = timeout(MINUTE, other.1.next()).await.unwrap();
+        assert!(matches!(event, Some(Event::Connected { .. })), "{event:?}");
+        others.push(other);
+    }
+    // It has to tell 40 peers, which takes 160 ms.
+    let end = tokio::spawn(async move { a.shutdown().await });
+    sleep(20 * MS).await;
+    let (late, mut late_events) = start(net.endpoint(addr(50)), &Config::default()).unwrap();
+    late.connect(addr(1));
+    let event = timeout(MINUTE, late_events.next()).await.unwrap();
+    assert_eq!(event, Some(Event::ConnectFailed { address: addr(1), reason: Some(Reason::NotAccepting) }));
+    end.await.unwrap();
+    drop(events);
+}
+
+/// A program that connects again after each end must not get a connection that nobody ends.
+#[tokio::test(start_paused = true)]
+async fn a_connect_while_the_endpoint_ends_fails() {
+    let net = MemoryNetwork::new(21);
+    let (a, mut events) = start(Slow { inner: net.endpoint(addr(1)), in_send: true }, &Config::default()).unwrap();
+    let mut others = Vec::new();
+    for n in 2..42 {
+        let mut other = start(net.endpoint(addr(n)), &Config::default()).unwrap();
+        other.0.connect(addr(1));
+        let event = timeout(MINUTE, other.1.next()).await.unwrap();
+        assert!(matches!(event, Some(Event::Connected { .. })), "{event:?}");
+        others.push(other);
+    }
+    let (_server, mut server_events) = start(net.endpoint(addr(50)), &Config::default()).unwrap();
+    let ending = a.clone();
+    let end = tokio::spawn(async move { ending.shutdown().await });
+    sleep(20 * MS).await;
+    a.connect(addr(50));
+    let mut answer = None;
+    while let Some(event) = timeout(MINUTE, events.next()).await.unwrap() {
+        match event {
+            Event::ConnectFailed { address, reason } => answer = Some((address, reason)),
+            Event::Connected { address, .. } => assert_ne!(address, addr(50)),
+            _ => {}
+        }
+    }
+    assert_eq!(answer, Some((addr(50), None)));
+    end.await.unwrap();
+    assert!(timeout(MINUTE, server_events.next()).await.is_err(), "the other side hears nothing");
 }
 
 #[tokio::test(start_paused = true)]
@@ -606,4 +682,158 @@ async fn max_rate_counts_what_the_transport_adds() {
     // 84 bytes of the message in each datagram, which costs 200: 100 kB.
     let time = begin.elapsed().as_secs_f64();
     assert!((4.7..5.8).contains(&time), "{time}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_way_to_end_something_reaches_both_sides() {
+    let net = MemoryNetwork::new(19);
+    let (mut a, mut b) = pair(&net, &Config::default()).await;
+    let config = StreamConfig::default();
+    let qos = Qos::ReliableOrdered;
+
+    a.endpoint.open(a.connection, 1, qos, &config).unwrap();
+    assert_eq!(b.stream().await, StreamEvent::Asked { qos });
+    b.endpoint.refuse(b.connection, 1, Reason::Busy);
+    let end = |end| StreamEvent::Ended { end: Ended::Stream(end), unconfirmed: 0 };
+    assert_eq!(a.stream().await, end(End::Refused(Reason::Busy)));
+    sleep(MINUTE).await;
+
+    open(&mut a, &mut b, qos, &config).await;
+    a.send(message(1, 10)).unwrap();
+    a.endpoint.close_stream(a.connection, 1);
+    while b.stream().await != StreamEvent::PeerCloses {}
+    assert_eq!(b.recv().await, message(1, 10));
+    b.endpoint.close_stream(b.connection, 1);
+    assert_eq!(a.stream().await, end(End::Closed));
+    while b.stream().await != end(End::Closed) {}
+    sleep(MINUTE).await;
+
+    open(&mut a, &mut b, qos, &config).await;
+    a.endpoint.reset_stream(a.connection, 1);
+    assert_eq!(a.stream().await, end(End::Reset));
+    assert!(matches!(b.stream().await, StreamEvent::Ended { end: Ended::Stream(End::PeerReset(_)), .. }));
+
+    assert_eq!((a.endpoint.connections(), b.endpoint.connections()), (1, 1));
+    a.endpoint.abort(a.connection);
+    assert_eq!(a.next().await, Event::Ended { connection: a.connection, cause: Cause::Closed });
+    assert!(matches!(b.next().await, Event::Ended { cause: Cause::ClosedByPeer(_), .. }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_connect_says_nothing() {
+    let net = MemoryNetwork::new(20);
+    let (a, mut events) = start(net.endpoint(addr(1)), &Config::default()).unwrap();
+    a.connect(addr(9));
+    sleep(SECOND).await;
+    a.cancel(addr(9));
+    assert!(timeout(MINUTE, events.next()).await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn nonsense_is_dropped_and_counted() {
+    let net = MemoryNetwork::new(21);
+    let (a, _events) = start(net.endpoint(addr(1)), &Config::default()).unwrap();
+    assert_eq!(a.dropped(), 0);
+    let stranger = net.endpoint(addr(7));
+    for _ in 0..3 {
+        stranger.send(Transmit::single(addr(1), &[1, 2, 3])).await.unwrap();
+    }
+    sleep(MS).await;
+    assert_eq!(a.dropped(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn level_and_rate_can_change_while_a_stream_lives() {
+    let net = MemoryNetwork::new(22);
+    let a = start(Slow { inner: net.endpoint(addr(1)), in_send: false }, &Config::default()).unwrap();
+    let b = start(net.endpoint(addr(2)), &Config::default()).unwrap();
+    let (mut a, mut b) = connect(a, b, addr(2)).await;
+    let config = StreamConfig::default();
+    open(&mut a, &mut b, Qos::ReliableOrdered, &config).await;
+    a.endpoint.open(a.connection, 2, Qos::ReliableOrdered, &config).unwrap();
+    while !matches!(b.next().await, Event::Stream { stream: 2, event: StreamEvent::Asked { .. }, .. }) {}
+    b.endpoint.accept(b.connection, 2, &config).unwrap();
+    while !matches!(a.next().await, Event::Stream { stream: 2, event: StreamEvent::Opened, .. }) {}
+
+    // 100 kB before it take 350 ms, but a more urgent message does not wait for them.
+    a.endpoint.set_level(a.connection, 2, Level::High);
+    for n in 0..100 {
+        a.send(message(n, 1000)).unwrap();
+    }
+    a.endpoint.send(a.connection, 2, message(7, 10)).unwrap();
+    let begin = Instant::now();
+    while b.endpoint.recv(b.connection, 2).is_none() {
+        b.next().await;
+    }
+    assert!(begin.elapsed() < 100 * MS, "{:?}", begin.elapsed());
+    for n in 0..100 {
+        assert_eq!(b.recv().await, message(n, 1000));
+    }
+
+    a.endpoint.set_rate(a.connection, 1, NonZeroU64::new(10_000));
+    let begin = Instant::now();
+    for n in 0..41 {
+        a.send(message(n, 1000)).unwrap();
+    }
+    for n in 0..41 {
+        assert_eq!(b.recv().await, message(n, 1000));
+    }
+    let time = begin.elapsed().as_secs_f64();
+    assert!((3.5..4.5).contains(&time), "{time}");
+}
+
+/// Notes how many datagrams and bytes each call hands over.
+struct Counting {
+    inner: MemoryTransport,
+    calls: Arc<Mutex<Vec<(usize, usize)>>>,
+    segments: usize,
+    datagram: usize,
+}
+
+impl Transport for Counting {
+    fn max_datagram_size(&self) -> usize {
+        self.datagram
+    }
+
+    fn max_segments(&self) -> usize {
+        self.segments
+    }
+
+    async fn send(&self, transmit: Transmit<'_>) -> io::Result<()> {
+        let sizes: Vec<_> = transmit.segments().map(<[u8]>::len).collect();
+        let (last, others) = sizes.split_last().unwrap();
+        assert!(others.iter().all(|size| *size == transmit.segment_size) && *last <= transmit.segment_size);
+        self.calls.lock().unwrap().push((sizes.len(), transmit.contents.len()));
+        self.inner.send(transmit).await
+    }
+
+    async fn recv(&self, batch: &mut RecvBatch) -> io::Result<()> {
+        self.inner.recv(batch).await
+    }
+}
+
+/// One call for many datagrams is what makes large messages fast.
+#[tokio::test(start_paused = true)]
+async fn batches_are_as_large_as_the_transport_allows_and_not_larger() {
+    // Limited by the number of datagrams, and by the bytes that one call takes.
+    for (segments, datagram, full) in [(8, 1200, 8), (64, 1472, 44)] {
+        let net = MemoryNetwork::new(23);
+        let config = Config {
+            params: Params { max_datagram: datagram as u16, ..Config::default().params },
+            ..Config::default()
+        };
+        let calls = Arc::<Mutex<Vec<(usize, usize)>>>::default();
+        let inner = net.endpoint(addr(1)).with_max_datagram_size(datagram);
+        let a = start(Counting { inner, calls: Arc::clone(&calls), segments, datagram }, &config).unwrap();
+        let b = start(net.endpoint(addr(2)).with_max_datagram_size(datagram), &config).unwrap();
+        let (mut a, mut b) = connect(a, b, addr(2)).await;
+        open(&mut a, &mut b, Qos::ReliableOrdered, &StreamConfig::default()).await;
+        a.send(message(1, 4_000_000)).unwrap();
+        assert_eq!(b.recv().await, message(1, 4_000_000));
+        let calls = calls.lock().unwrap();
+        assert!(calls.iter().all(|(count, bytes)| *count <= segments && *bytes <= 65_507));
+        let packets: usize = calls.iter().map(|call| call.0).sum();
+        let in_full = calls.iter().filter(|call| call.0 == full).count() * full;
+        assert!(in_full * 10 > packets * 8, "{in_full} of {packets}");
+    }
 }

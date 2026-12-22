@@ -252,6 +252,16 @@ impl Handshake {
         r
     }
 
+    /// Forgets the half open records, so that no late packet makes a connection of them.
+    pub fn forget_half_open(&mut self)
+        requires old(self).wf(),
+        ensures
+            final(self).wf(), final(self).spec_half().len() == 0,
+            final(self).spec_link() == old(self).spec_link(), final(self).spec_dial() == old(self).spec_dial(),
+    {
+        self.half.clear();
+    }
+
     /// INIT of the peer. `own_tag` is a new random number for the case that it is accepted.
     ///
     /// At most one packet is the answer, and a confirmed connection never notices (P15, P17).

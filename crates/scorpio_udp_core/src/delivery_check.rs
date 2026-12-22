@@ -1,6 +1,7 @@
 //! Proof only: the sending side of one stream and the receiving side of the other computer together. Nothing here
 //! knows more than their contracts and that the network delivers only STREAM frames that the sender made.
 
+use crate::flow::ReceiveLimit;
 use crate::fragment::count_spec;
 use crate::reassembly::*;
 use crate::receive::*;
@@ -36,6 +37,187 @@ proof fn sender_goes_on(s: Send, later: Send, r: Receive)
     r.honest_for(s.stream(), later.stream());
 }
 
+/// `connected`, and `l` gives the send limit to `s`. The two sides know as much of each other as frames told them.
+spec fn in_step(s: Send, r: Receive, l: ReceiveLimit) -> bool {
+    &&& connected(s, r) && l.wf()
+    &&& l.spec_window() == r.spec_window() && r.is_taken(l.spec_untaken())
+    // The limit of the sender came in a WINDOW frame or in the OPEN.
+    &&& s.spec_limit() <= l.spec_limit()
+    // The FIN came from the sender.
+    &&& r.spec_last() matches Some(x) ==> s.spec_final() == Some(x as int)
+}
+
+/// P18 for a stream: a frame that a correct sender sent at any time in the past is never an error, and its number is
+/// below the limit. The number was used, so it is below `spec_cursor`.
+fn arrives_without_blame(
+    Ghost(s): Ghost<Send>, r: &mut Receive, l: &mut ReceiveLimit, now: u64, seq: u64, first: bool, last: bool, payload: &[u8],
+)
+    requires
+        in_step(s, *old(r), *old(l)), s.stream()(seq as int) == (SlotV::Held { first, last, payload: payload@ }),
+        seq < s.spec_cursor(),
+    ensures in_step(s, *final(r), *final(l)),
+{
+    let ghost before = *r;
+    proof {
+        s.keeps_to_limit();
+        l.limit_is_covered();
+        stream_is_well_cut(s);
+        if r.spec_last() is Some { s.final_is_all(); }
+        assert(reliable(r.spec_qos()) ==> before.is_taken(l.spec_untaken()) && r.allows(seq as int));
+    }
+    let limit = l.limit();
+    assert(reliable(r.spec_qos()) ==> seq < limit);
+    let result = r.fragment(now, seq, first, last, payload);
+    assert(result is Ok);
+    proof { r.keeps_mode(before); }
+    let untaken = r.untaken();
+    let highest = r.highest();
+    proof { r.keeps_taken(before, l.spec_untaken()); }
+    l.update(untaken, highest);
+}
+
+/// The same for a FIN. A closed sender always gives the same number.
+fn fin_without_blame(Ghost(s): Ghost<Send>, r: &mut Receive, l: &ReceiveLimit, now: u64, last: u64)
+    requires in_step(s, *old(r), *l), s.spec_final() == Some(last as int),
+    ensures in_step(s, *final(r), *l), final(r).spec_last() == Some(last),
+{
+    let ghost before = *r;
+    proof {
+        s.promises();
+        s.final_is_all();
+    }
+    let result = r.fin(now, last);
+    assert(result is Ok);
+    proof {
+        r.keeps_mode(before);
+        r.keeps_taken(before, l.spec_untaken());
+    }
+}
+
+/// The application takes a message, which may raise the limit.
+fn application_takes(Ghost(s): Ghost<Send>, r: &mut Receive, l: &mut ReceiveLimit)
+    requires in_step(s, *old(r), *old(l)),
+    ensures in_step(s, *final(r), *final(l)),
+{
+    let ghost before = *r;
+    let _ = r.next();
+    proof {
+        r.keeps_mode(before);
+        r.keeps_taken(before, l.spec_untaken());
+    }
+    let untaken = r.untaken();
+    let highest = r.highest();
+    l.update(untaken, highest);
+}
+
+/// A WINDOW frame goes out.
+fn limit_goes_out(Ghost(s): Ghost<Send>, Ghost(r): Ghost<Receive>, l: &mut ReceiveLimit) -> (limit: Option<u64>)
+    requires in_step(s, r, *old(l)),
+    ensures in_step(s, r, *final(l)), limit matches Some(x) ==> x <= final(l).spec_limit(),
+{
+    let limit = l.wanted();
+    if let Some(x) = limit {
+        l.sent(x);
+    }
+    limit
+}
+
+/// A WINDOW frame that went out at any time in the past arrives.
+fn limit_arrives(s: &mut Send, Ghost(r): Ghost<Receive>, Ghost(l): Ghost<ReceiveLimit>, limit: u64)
+    requires in_step(*old(s), r, l), limit <= l.spec_limit(),
+    ensures in_step(*final(s), r, l),
+{
+    let ghost before = *s;
+    s.on_limit(limit);
+    proof {
+        s.keeps_all(before);
+        sender_goes_on(before, *s, r);
+    }
+}
+
+/// Everything else that a sender does. None of it changes the limit.
+proof fn sender_stays_in_step(s: Send, later: Send, r: Receive, l: ReceiveLimit)
+    requires in_step(s, r, l), later.wf(), later.follows(s), later.spec_limit() == s.spec_limit(),
+    ensures in_step(later, r, l),
+{
+    later.keeps_all(s);
+    sender_goes_on(s, later, r);
+}
+
+/// A new stream is in step.
+proof fn starts_in_step(s: Send, r: Receive, l: ReceiveLimit)
+    requires
+        s.wf(), r.wf(), l.wf(), r.honest(s.stream()), s.spec_payload() > 0, s.spec_qos() == r.spec_qos(),
+        s.spec_limit() == r.spec_window(), l.spec_window() == r.spec_window(), l.spec_limit() == r.spec_window(),
+        l.spec_untaken() == 0, r.is_taken(0), r.spec_last() is None,
+    ensures in_step(s, r, l),
+{
+}
+
+/// The whole life above can start: these are the values that `Channel` makes when both sides sent OPEN.
+fn a_stream_can_start(qos: Qos, window: u16, room: u32, unsent: u32, depth: u16, payload: usize, timeout: u64,
+    peer: crate::seq::Epoch)
+{
+    let Some(s) = Send::new(qos, window, room, unsent, depth, payload) else { return };
+    let Some(r) = Receive::new(qos, window, depth, timeout) else { return };
+    let l = ReceiveLimit::new(peer, window);
+    let untaken = r.untaken();
+    proof {
+        r.starts_untaken();
+        starts_in_step(s, r, l);
+    }
+}
+
+/// The numbers of a sender make whole messages, one behind the other.
+proof fn stream_is_well_cut(s: Send)
+    requires s.wf(), s.spec_payload() > 0,
+    ensures well_cut(s.stream()),
+{
+    s.promises();
+    let (log, stream, payload, next) = (s.log(), s.stream(), s.spec_payload(), s.spec_next());
+    assert forall|q: int| #[trigger] stream(q) is Held implies
+        (stream(q)->Held_payload.len() == 0 ==> stream(q)->Held_first && stream(q)->Held_last)
+        && (q == 0 ==> stream(q)->Held_first) by {
+        let j = message_at(log, stream, payload, next, q);
+        let (x, data) = log[j];
+        assert(stream(x + (q - x)) == fragment_of(data, payload, q - x));
+        piece_has_bytes(data, payload, q - x);
+        assert(continues(log, payload, 0));
+        if j > 0 {
+            count_at_least_one(log[0].1.len() as int, payload);
+            ends_before(log, stream, payload, next, 0, j);
+        }
+    }
+    assert forall|q: int| #[trigger] next_fits(stream, q) by {
+        if stream(q) is Held && stream(q + 1) is Held {
+            let j = message_at(log, stream, payload, next, q);
+            let k = message_at(log, stream, payload, next, q + 1);
+            let ((x, data), (y, more)) = (log[j], log[k]);
+            assert(stream(x + (q - x)) == fragment_of(data, payload, q - x));
+            assert(stream(y + (q + 1 - y)) == fragment_of(more, payload, q + 1 - y));
+            if k < j { ends_before(log, stream, payload, next, k, j); }
+            if k > j { ends_before(log, stream, payload, next, j, k); }
+        }
+    }
+}
+
+/// Only an empty message has an empty fragment, and that is all of it.
+proof fn piece_has_bytes(message: Seq<u8>, payload: int, i: int)
+    requires payload > 0, 0 <= i < count_spec(message.len() as int, payload),
+    ensures fragment_of(message, payload, i)->Held_payload.len() == 0 ==> i == 0 && count_spec(message.len() as int, payload) == 1,
+{
+    let len = message.len() as int;
+    if len > 0 {
+        assert(0 <= i * payload < len) by (nonlinear_arith)
+            requires payload > 0, len > 0, 0 <= i < (len - 1) / payload + 1;
+        assert((i + 1) * payload == i * payload + payload) by (nonlinear_arith);
+        if i + 1 < count_spec(len, payload) {
+            assert((i + 1) * payload < len) by (nonlinear_arith)
+                requires payload > 0, len > 0, 0 <= i + 1 < (len - 1) / payload + 1;
+        }
+    }
+}
+
 /// P4: each message that comes out is one message that was sent, byte for byte, found under the same number.
 proof fn each_message_was_sent(s: Send, r: Receive, i: int) -> (j: int)
     requires connected(s, r), 0 <= i < r.log().len(),
@@ -53,6 +235,7 @@ proof fn each_message_was_sent(s: Send, r: Receive, i: int) -> (j: int)
 }
 
 /// P6: RELIABLE_ORDERED hands over the messages that were sent, in this order, from the first one on, without a gap.
+#[verifier::spinoff_prover]
 proof fn ordered_is_a_prefix(s: Send, r: Receive, n: int)
     requires
         connected(s, r), r.spec_qos() is ReliableOrdered || r.spec_qos() is ReliableLatestOnly, 0 <= n <= r.log().len(),

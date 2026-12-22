@@ -210,6 +210,7 @@ impl Scheduler {
     pub fn new() -> (r: Self)
         ensures
             r.wf(),
+            forall|k: int| #[trigger] r.known(k) is None,
             forall|k: int| #[trigger] r.stream(k) is None,
             forall|l: int| 0 <= l < 3 ==> (#[trigger] r.queue(l)).len() == 0,
             r.spec_largest() == 0,
@@ -239,6 +240,8 @@ impl Scheduler {
         requires old(self).wf(),
         ensures
             final(self).wf(),
+            final(self).knows_the_same(*old(self), key as int), final(self).known(key as int) is Some,
+            old(self).known(key as int) is None ==> final(self).known(key as int) == Some(None::<Offer>),
             r == (old(self).stream(key as int) is None),
             !r ==> *final(self) == *old(self),
             r ==> {
@@ -290,6 +293,7 @@ impl Scheduler {
         requires old(self).wf(),
         ensures
             final(self).wf(),
+            final(self).knows_the_same(*old(self), key as int), final(self).known(key as int) is None,
             r == (old(self).stream(key as int) is Some),
             !r ==> *final(self) == *old(self),
             r ==> {
@@ -323,6 +327,7 @@ impl Scheduler {
         requires old(self).wf(),
         ensures
             final(self).wf(),
+            forall|k: int| #[trigger] final(self).known(k) == old(self).known(k),
             r == (old(self).stream(key as int) is Some),
             !r ==> *final(self) == *old(self),
             r ==> {
@@ -369,6 +374,7 @@ impl Scheduler {
         requires old(self).wf(),
         ensures
             final(self).wf(),
+            forall|k: int| #[trigger] final(self).known(k) == old(self).known(k),
             r == (old(self).stream(key as int) is Some),
             !r ==> *final(self) == *old(self),
             r ==> exists|mid: Self| mid.wf() && #[trigger] mid.advanced(*old(self), now as int)
@@ -415,6 +421,9 @@ impl Scheduler {
         requires old(self).wf(),
         ensures
             final(self).wf(),
+            final(self).knows_the_same(*old(self), key as int),
+            old(self).known(key as int) is Some ==> final(self).known(key as int) == Some(offer),
+            old(self).known(key as int) is None ==> final(self).known(key as int) is None,
             r == (old(self).stream(key as int) is Some),
             !r ==> *final(self) == *old(self),
             r ==> {
@@ -462,12 +471,30 @@ impl Scheduler {
         requires old(self).wf(),
         ensures
             final(self).wf(),
+            match r {
+                Next::Send(key) => {
+                    &&& free > 0 && old(self).known(key as int) is Some && final(self).known(key as int) == Some(None::<Offer>)
+                    &&& final(self).knows_the_same(*old(self), key as int)
+                },
+                _ => forall|k: int| #[trigger] final(self).known(k) == old(self).known(k),
+            },
             exists|mid: Self| mid.wf() && #[trigger] mid.advanced(*old(self), now as int)
                 && final(self).picked(mid, free as int, room as int, r),
             final(self).deadline() matches Some(t) ==> t > now,
     {
         self.advance(now);
-        self.pick(free, room)
+        let ghost mid = *self;
+        let r = self.pick(free, room);
+        proof {
+            assert forall|k: int| #[trigger] mid.known(k) == old(self).known(k) by { let _ = mid.stream(k); }
+            if let Next::Send(key) = r {
+                assert forall|k: int| k != key implies #[trigger] self.known(k) == old(self).known(k) by {
+                    let _ = (self.stream(k), mid.known(k));
+                }
+                let _ = mid.known(key as int);
+            }
+        }
+        r
     }
 
     /// The time at which the next stream may start its message, if one waits for that. The caller then asks
@@ -564,6 +591,7 @@ impl Scheduler {
         ensures
             final(self).wf(),
             final(self).picked(*old(self), free as int, room as int, r),
+            r matches Next::Send(key) ==> free > 0 && old(self).stream(key as int) is Some,
             final(self).deadline() == old(self).deadline(),
     {
         let Some(l) = self.choose(free) else {

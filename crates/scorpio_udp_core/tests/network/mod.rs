@@ -61,6 +61,8 @@ pub struct Net {
     pub steps: u64,
     /// Until then the link holds everything back.
     pub stalled: u64,
+    /// Until then a side does nothing, as when its program is stopped or gets no processor time. What arrives waits.
+    pub asleep: Vec<u64>,
     /// Datagrams that found the queue full.
     pub dropped: u64,
 }
@@ -79,6 +81,7 @@ impl Net {
             log: vec![],
             steps: 0,
             stalled: 0,
+            asleep: vec![0; sides],
             dropped: 0,
         };
         for _ in 0..10 {
@@ -114,6 +117,9 @@ impl Net {
     /// Takes everything that the sides want to send and tell.
     pub fn settle(&mut self) {
         for i in 0..self.side.len() {
+            if self.asleep[i] > self.now {
+                continue;
+            }
             let mut packets = 0;
             loop {
                 let (to, bytes) = self.side[i].transmit(self.now, Vec::new());
@@ -132,8 +138,10 @@ impl Net {
     pub fn step(&mut self, end: u64) -> bool {
         self.settle();
         let mut at = self.way.keys().next().map(|k| k.0);
-        for s in &self.side {
-            if let Some(d) = s.deadline() {
+        for (s, &asleep) in self.side.iter().zip(&self.asleep) {
+            if asleep > self.now {
+                at = Some(at.map_or(asleep, |a| a.min(asleep)));
+            } else if let Some(d) = s.deadline() {
                 assert!(d > self.now, "a busy loop: {d} at {}", self.now);
                 at = Some(at.map_or(d, |a| a.min(d)));
             }
@@ -149,15 +157,19 @@ impl Net {
                 break;
             }
             let (from, to, bytes) = first.remove();
-            if (to as usize) < self.side.len() {
+            let wakes = self.asleep.get(to as usize).copied().unwrap_or(0);
+            if wakes > self.now {
+                self.count += 1;
+                self.way.insert((wakes, self.count), (from, to, bytes));
+            } else if (to as usize) < self.side.len() {
                 let fresh = self.dice.random().tag;
                 self.side[to as usize].receive(self.now, from, &bytes, fresh);
             }
         }
         // The order that the crate asks for: first all packets out, then the timers, and only those that are due.
         self.settle();
-        for s in &mut self.side {
-            if s.deadline().is_some_and(|d| d <= self.now) {
+        for (s, &asleep) in self.side.iter_mut().zip(&self.asleep) {
+            if asleep <= self.now && s.deadline().is_some_and(|d| d <= self.now) {
                 s.on_timer(self.now);
             }
         }

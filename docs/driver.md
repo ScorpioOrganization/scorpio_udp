@@ -19,7 +19,8 @@ The task repeats:
 3. With nothing to send, sleep until a datagram, a call or the deadline of the core.
 
 While the link takes nothing it still receives and runs timers. An error of the transport is final: every connection
-ends with `SocketError`. After `shutdown` the last packets get one second.
+ends with `SocketError`. UDP and the converter of the radio wait up to 5 seconds for a receive error
+of the network to pass. After `shutdown` nobody new gets in, and the last packets get one second.
 
 Events go straight from the core to the value that waits for them, so a `Socket` needs no task of its own.
 
@@ -42,6 +43,16 @@ repeated and late datagrams, and outages. It checks that every message is whole,
 order, that a stream which ends well has delivered everything, and that no call hangs after the end of its socket.
 `STRESS_SEEDS=9000 cargo test --release -p scorpio_udp --test stress` takes about 80 seconds, and the normal run has 12 of
 them. A second test does the same over real UDP sockets with a server that is killed twice.
+
+## Fuzzing
+
+`fuzz/` has programs for `cargo fuzz` that try random input and keep what reaches new code: `hostile_peers` plays peers
+that send anything against an endpoint, `wire` decodes packets, and `radio_framing` reads a damaged stream of bytes. They need
+`cargo install cargo-fuzz` and, without a nightly compiler, `RUSTC_BOOTSTRAP=1`:
+
+    RUSTC_BOOTSTRAP=1 cargo fuzz run hostile_peers -- -max_len=4000 -max_total_time=600
+
+CI does not run them. The normal tests play a few hundred of the same games with random input.
 
 ## CPU
 

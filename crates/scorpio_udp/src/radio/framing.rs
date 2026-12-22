@@ -3,13 +3,14 @@
 //!
 //! A frame is `COBS(datagram + CRC-32) + 0x00`, the format of `serial_framing` in scorpio_utils. COBS (Consistent
 //! Overhead Byte Stuffing) replaces every zero, so the one at the end is the only one and a receiver finds the next
-//! frame after any damage. The CRC is the one of Ethernet and zip, most significant byte first.
+//! frame after any damage. It is proven that the same content comes back, see [`scorpio_udp_core::cobs`]. The CRC is the
+//! one of Ethernet and zip, most significant byte first.
+
+use scorpio_udp_core::cobs::{stuff, unstuff};
 
 const CRC_SIZE: usize = 4;
 /// The most bytes of content in one block of COBS.
 const BLOCK_SIZE: usize = 254;
-/// The length byte of a block that is full. The only one that does not stand for a zero at its end.
-const FULL_BLOCK: u8 = 0xff;
 
 /// The most bytes a frame with a datagram of `size` bytes takes: 6 more than the datagram up to 250 bytes, and one
 /// more for every 254 bytes after that.
@@ -31,24 +32,11 @@ pub const fn max_datagram_in(frame_size: usize) -> usize {
 
 /// The frame of a datagram, with its end.
 pub fn encode_frame(datagram: &[u8]) -> Vec<u8> {
+    let mut content = Vec::with_capacity(datagram.len() + CRC_SIZE);
+    content.extend_from_slice(datagram);
+    content.extend_from_slice(&crc32fast::hash(datagram).to_be_bytes());
     let mut frame = Vec::with_capacity(max_frame_size(datagram.len()));
-    // Every block starts with its length (this byte included) and stands for its bytes and a zero, unless it is full
-    let mut block_start = 0;
-    frame.push(1);
-    for &byte in datagram.iter().chain(crc32fast::hash(datagram).to_be_bytes().iter()) {
-        // Closed only when more follows, so a full block at the very end costs nothing
-        if frame[block_start] == FULL_BLOCK {
-            block_start = frame.len();
-            frame.push(1);
-        }
-        if byte == 0 {
-            block_start = frame.len();
-            frame.push(1);
-        } else {
-            frame.push(byte);
-            frame[block_start] += 1;
-        }
-    }
+    stuff(&content, &mut frame);
     frame.push(0);
     frame
 }
@@ -104,16 +92,8 @@ impl FrameDecoder {
 
     /// Puts the content of the frame into `content` and returns the size of its datagram, nothing when it is damaged.
     fn decode(&mut self) -> Option<usize> {
-        self.content.clear();
-        let mut position = 0;
-        while position < self.frame.len() {
-            let length = self.frame[position];
-            let end = position + usize::from(length);
-            self.content.extend_from_slice(self.frame.get(position + 1..end)?);
-            position = end;
-            if length != FULL_BLOCK && position != self.frame.len() {
-                self.content.push(0);
-            }
+        if !unstuff(&self.frame, &mut self.content) {
+            return None;
         }
         let size = self.content.len().checked_sub(CRC_SIZE).filter(|&size| size > 0)?;
         let (datagram, crc) = self.content.split_at(size);

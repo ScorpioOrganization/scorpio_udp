@@ -286,6 +286,9 @@ impl World {
                 self.events();
             }
             for i in 0..2 {
+                if self.net.asleep[i] > self.net.now {
+                    continue;
+                }
                 if active {
                     self.act(i);
                 } else if let Some(id) = self.app[i].connection {
@@ -381,7 +384,7 @@ fn run(seed: u64, link: usize) -> BTreeMap<String, u64> {
     }
     for _ in 0..4 {
         w.run(3 * SECOND, true);
-        match w.below(6) {
+        match w.below(8) {
             0 => {
                 let i = w.below(2) as usize;
                 w.restart(i, &config);
@@ -392,6 +395,11 @@ fn run(seed: u64, link: usize) -> BTreeMap<String, u64> {
                 let time = 1 + w.below(7);
                 w.run(time * SECOND, true);
                 w.net.link = LINKS[link];
+            }
+            2 | 3 => {
+                // A program that stands still, sometimes longer than the idle timeout.
+                let i = w.below(2) as usize;
+                w.net.asleep[i] = w.net.now + (1 + w.below(700)) * 10 * MS;
             }
             _ => {}
         }
