@@ -1,0 +1,93 @@
+name: Coverage
+
+# Always on master. On a pull request only with the label "coverage", because it runs all tests again.
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  # Another label must not stop a run that is under way.
+  group: coverage-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name != 'coverage' && github.run_id || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  coverage:
+    name: tests and proofs
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'coverage') ||
+      (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'coverage'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" fetch -q --depth 2 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+
+      # GitHub checks a pull request merged into its target, so the first parent is what it is compared with.
+      - name: Measure
+        run: |
+          ./scripts/coverage.sh ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+          cat target/coverage/summary.md >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Make the Coverview pages
+        run: ./scripts/coverview.sh
+
+      - name: Upload the data
+        id: data
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-data
+          path: |
+            target/coverage
+            !target/coverage/site-*
+          retention-days: 14
+      - name: Upload the page
+        id: full
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverview-site
+          path: target/coverage/site-full
+          retention-days: 14
+      - name: Upload the page of the patch
+        id: patch
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverview-site-patch
+          path: target/coverage/site-patch
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Comment on the pull request
+        if: github.event_name == 'pull_request'
+        env:
+          TOKEN: ${{ github.token }}
+          URL: ${{ github.api_url }}/repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments
+          FULL: ${{ steps.full.outputs.artifact-url }}
+          PATCH: ${{ steps.patch.outputs.artifact-url }}
+          DATA: ${{ steps.data.outputs.artifact-url }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            cat target/coverage/summary.md
+            echo
+            echo "- Full report (\`coverview-site\`): $FULL"
+            echo "- Patch report (\`coverview-site-patch\`): ${PATCH:-not made, the patch adds no line with code}"
+            echo "- Raw data (\`coverage-data\`): $DATA"
+            echo "- Workflow run: $RUN"
+          } | python3 -c 'import json, sys; print(json.dumps({"body": sys.stdin.read()}))' \
+            | curl -fsS -o /dev/null -H "Authorization: Bearer $TOKEN" --data-binary @- "$URL"

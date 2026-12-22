@@ -2,7 +2,7 @@
 # trixie, because the solver that Verus ships needs glibc 2.39 or newer.
 FROM rust:1.100.1-trixie
 
-RUN rustup component add clippy rustfmt \
+RUN rustup component add clippy rustfmt llvm-tools \
     && rustup target add aarch64-unknown-none \
     && rustup toolchain install --profile minimal 1.88.0
 
