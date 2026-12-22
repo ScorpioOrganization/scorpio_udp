@@ -46,6 +46,8 @@ pub struct Config {
     pub initial_rtt: u64,
     /// Most bytes per second to one peer.
     pub max_rate: Option<NonZeroU64>,
+    /// Bytes that the link adds to each datagram, for `max_rate`.
+    pub overhead: usize,
     /// Connections and half open ones together.
     pub max_connections: usize,
     /// Peers whose INIT was answered and who sent nothing since.
@@ -67,6 +69,7 @@ impl Default for Config {
             close_timeout: 5 * SECOND,
             initial_rtt: 100 * MS,
             max_rate: None,
+            overhead: 0,
             max_connections: 64,
             max_half_open: 64,
             max_waiting_connections: 64,
@@ -291,8 +294,9 @@ impl<A: Copy + PartialEq> Endpoint<A> {
         self.end(now, connection, Cause::Closed);
     }
 
-    /// The socket failed, so every connection ends, also those that are only wanted.
-    pub fn socket_failed(&mut self, now: u64)
+    /// Ends every connection at once, also those that are only wanted. `cause` is Closed, or SocketError if the socket
+    /// failed.
+    pub fn end_all(&mut self, now: u64, cause: Cause)
         requires old(self).wf(),
         ensures final(self).wf(),
     {
@@ -315,7 +319,7 @@ impl<A: Copy + PartialEq> Endpoint<A> {
             invariant self.wf(),
             decreases self.held.len() - k,
         {
-            self.held[k].session.end(now, Cause::SocketError);
+            self.held[k].session.end(now, cause);
             self.collect(k, now);
             k += 1;
         }
@@ -420,6 +424,14 @@ impl<A: Copy + PartialEq> Endpoint<A> {
         let r = self.held[k].session.recv(now, number);
         self.collect(k, now);
         r
+    }
+
+    /// After [`Endpoint::recv`]: there is something to send because of it. Without it there is no need to call
+    /// [`Endpoint::transmit`] just then.
+    pub fn has_control(&self, connection: ConnectionId) -> bool
+        requires self.wf(),
+    {
+        match self.find(connection) { Some(k) => self.held[k].session.has_control(), None => false }
     }
 
     /// Accepts no new messages on the stream. It ends when everything arrived in both directions.
@@ -623,6 +635,7 @@ impl<A: Copy + PartialEq> Endpoint<A> {
             close_timeout: c.close_timeout,
             initial_rtt: c.initial_rtt,
             max_rate: c.max_rate,
+            overhead: c.overhead,
             max_waiting_streams: c.max_waiting_streams,
         };
         self.held.push(Held {

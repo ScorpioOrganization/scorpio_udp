@@ -19,9 +19,9 @@ A transport moves datagrams for the async part of ScorpioUdp. It knows nothing a
 - Nothing polls. A task is woken by a datagram, or by a timer it set itself. Sockets and ports are watched for
   reading only, so sending wakes nobody.
 
-## What the driver has to do
+## What the driver does
 
-- Receive into one `RecvBatch` and use it again. One wake up can bring many datagrams.
+- It receives into one `RecvBatch` and uses it again. One wake up can bring many datagrams.
 - Build equal sized datagrams into one buffer and hand them over in one `Transmit`, up to `max_segments()`.
 - Wait with `writable()` before it asks the core for a packet, and only when there is something to send: on an idle
   link it returns at once. Without it the radio drops what does not fit into `max_queue_time`.
