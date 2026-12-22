@@ -1,7 +1,7 @@
 # scorpio_udp
 
 The Rust version of ScorpioUdp. So far it holds `scorpio_udp_core`, the protocol logic without sockets or clocks:
-packet format, sequence numbers and message splitting. The rest is planned in `docs/design.md`.
+packet format, sequence numbers, message splitting and the receive window. The rest is planned in `docs/design.md`.
 
     ./scripts/check.sh
 
