@@ -87,7 +87,8 @@ pub struct Statistics {
     pub received: u64,
     /// The bytes of everything that came from the peer.
     pub received_bytes: u64,
-    /// Packets of the peer that did not arrive although a later one did. It falls when one was only late.
+    /// Packets of the peer that did not arrive although a later one did. It falls when one was only
+    /// late, unless that one was so late that it was ignored.
     pub missing: u64,
 }
 
