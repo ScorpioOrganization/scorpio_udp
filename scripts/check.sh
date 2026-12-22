@@ -12,6 +12,6 @@ docker run --rm -v "$PWD:/work" -w /work ${DOCKER_ARGS:-} "$image" sh -euc '
   cargo clippy --workspace --all-targets -- -D warnings
   cargo test --workspace
   cargo build -p scorpio_udp_core --target aarch64-unknown-none
-  cargo +1.88.0 build -p scorpio_udp_core --target-dir target/msrv
+  cargo +1.88.0 build -p scorpio_udp_core -p scorpio_udp --target-dir target/msrv
   verus --crate-type=lib --edition 2021 crates/scorpio_udp_core/src/lib.rs
 '

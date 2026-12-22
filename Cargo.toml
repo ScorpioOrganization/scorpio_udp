@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/scorpio_udp_core"]
+members = ["crates/scorpio_udp_core", "crates/scorpio_udp"]
 
 [workspace.package]
 version = "0.0.0"
