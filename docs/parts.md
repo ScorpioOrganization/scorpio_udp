@@ -20,27 +20,29 @@ The parts are built separately. This page says who owns what. It is a proposal t
 |---|---|---|
 | `wire`, `seq`, `fragment` | packet format, numbers, cutting | state |
 | `reassembly` | receive window of one stream | QoS, FIN, timers |
-| `receive` | QoS rules for received messages, WINDOW limit, reassembly_timeout | packets, epochs |
+| `receive` | QoS rules for received messages, reassembly_timeout | packets, epochs |
 | `send` | queue of one stream, cutting, what is acknowledged, what must be sent again, QoS rules for replacing | packets, priorities |
 | `acks` | received packet numbers, when to send ACK | frames |
 | `history` | sent packets, round trip time, loss, probes, congestion window | streams: it returns the records of a packet |
-| `stream` | life of one stream number: OPEN, REFUSE, FIN, DONE, RESET, epochs, rules R1 to R4 | data |
-| `handshake` | connection states, tags, INIT, INIT_OK, REJECT, CLOSE, GONE | streams |
+| `stream` | life of one stream number: OPEN, REFUSE, FIN, DONE, RESET, epochs, rules R1 to R4, its timers | data |
+| `flow` | when a WINDOW frame must raise the limit of the peer | who sends it |
+| `handshake` | one peer address: own attempt, half open records, the confirmed link with its tags, INIT, INIT_OK, REJECT | streams, limits over all peers |
+| `connection` | a confirmed connection: idle timer, keepalive, draining, CLOSE, GONE | streams, tags |
 | `scheduler` | which stream sends next: levels, guaranteed share, reserve, stream_rate | what is sent |
-| `connection` | puts them together: a packet in, packets and events out, one deadline | sockets, clocks |
+| `endpoint` | puts them together: a packet in, packets and events out, one deadline | sockets, clocks |
 
 ## Between the parts
 
 **`history` and the others.** Each packet that needs an acknowledgement leaves a record for each frame:
 stream number, epoch, and what it was (OPEN, REFUSE, FIN, DONE, RESET, WINDOW, or seq and length of a fragment).
-`connection` passes "acknowledged" and "lost" for these records to `stream` or `send`.
+`endpoint` passes "acknowledged" and "lost" for these records to `stream` or `send`.
 
 **`send` and `receive`.** One of each for a live stream:
 - `send.ready()` is what the stream offers to the scheduler. `send.next()` gives the fragment, and `send.sent(seq)`
   says that it is in a packet. Nothing else may happen to the stream between the two. `acked(seq)` and `lost(seq)` come from the records of `history`. For a probe, `again(seq)`
   gives a fragment once more. `on_limit` is a WINDOW frame, `confirm_all` a DONE, `last()` is `final` for the FIN.
 - `receive.fragment(..)` and `receive.fin(..)` take the frames, `receive.next()` goes to the application, `finished()`
-  says that DONE can go out. The WINDOW limit is `untaken()` plus the window. Only best-effort streams have a
+  says that DONE can go out. `flow` makes the WINDOW limit from `untaken()`. Only best-effort streams have a
   `deadline()`.
 - An error of `receive` means that the stream ends with ProtocolError.
 - `delivery_check` proves for both together that each message comes out as it went in, RELIABLE_ORDERED without a gap.
@@ -48,11 +50,40 @@ stream number, epoch, and what it was (OPEN, REFUSE, FIN, DONE, RESET, WINDOW, o
   RELIABLE_LATEST_ONLY.
 - Not proven, only tested: `fragment` never blames a correct peer (P18).
 
-**`stream`.** It keeps a control frame *wanted* until it is acknowledged:
-- `wanted(&self) -> Option<Frame>`: the next control frame to send. `sent(frame)`, `acknowledged(kind, epoch)` and
-  `lost(kind, epoch)` tell it what became of it.
-- It is told `final` of its own side by `send`, and "everything below the final of the peer is here" by `receive`.
-- It answers `may_send_data()` (R2) and which incoming epoch is live, and reports Opened, Closed or Reset once.
+**`stream`.** Every call can return one `Notice`, which `endpoint` acts on at once.
+- `wanted()` gives the next control frame, `sent(kind)` says that it is in a packet. The record in `history` is stream
+  number, kind and epoch: `acknowledged(kind, epoch, now)` and `lost(kind, epoch)`. A probe calls `lost` as well.
+  Late and repeated calls do no harm.
+- To close: `close`, then `finish(final)` as soon as `send` knows the number. After the notice `PeerCloses` only
+  `finish` is needed.
+- Data of the peer: `on_fragment(epoch, seq)` says if it belongs here. Call `received_below(receive.base())` after every
+  fragment and after `Receive::on_timer`. After a FIN `peer_end()` has its `final`. In the best-effort modes `base` must
+  reach it, or the stream ends with Timeout.
+- `may_send_data()` is R2. `data(busy, now)` tells it about own data, because the timers run only while the peer has to
+  act. A WINDOW that is wanted or on its way counts as busy.
+- When the connection drains: `on_open` with a reason, `close` for every stream that is not `is_quiet()`, also for an
+  `open` that still waits, and `refuse` where `peer_waits()`, until every `is_quiet()`.
+
+**`flow`.** One `ReceiveLimit::new(peer_epoch, window)` for each live stream. `update(untaken, arrived)` after every
+fragment received and every message taken. The record in `history` is stream number, epoch of the peer and limit:
+`acknowledged(peer_epoch, limit)` and `lost(peer_epoch, limit)`. `is_busy()` goes into `Stream::data` and
+`Connection::progress`.
+
+**`handshake` and `connection`.** `endpoint` finds the peer by address.
+- Who owns a DATA packet: first look for its tag among the connections that ended and are not `is_forgotten()`, and give
+  it to their `on_packet`. Only then ask `on_data(tag)`. Without this the peer gets GONE where CLOSE must be repeated.
+- A new tag must differ from `uses_tag` and from the tags of those connections.
+- All frames of a packet are decoded before `on_data`, because a packet with an error must not confirm a half open
+  record. `on_bad_data(tag)` removes the record and gives the tag for the CLOSE.
+- When a link is confirmed, `endpoint` makes a `Connection`. When that ends it calls `disconnected(own_tag)`, which
+  leaves a newer link alone.
+- `on_packet(has_close, now)` comes before the frames, with `has_close` when one of them is CLOSE. A CLOSE never draws a
+  CLOSE.
+- `close(busy, now)` and `progress(busy, now)` need the value of now, also when the application queues or takes something.
+  With an old value the drain can end before the data left.
+- GONE for unknown tags uses `time::Cooldown`.
+- `connect` answers Connected while the old connection drains. `endpoint` waits for its end and calls again. A
+  connection that the peer dials in between completes the call, and connect_timeout runs from the first call.
 
 **`scheduler`.** Each stream offers the next fragment it would send, and the scheduler picks one of them:
 - `add(key, level, rate)` and `remove(key)` with the dense index of the stream, `set_level` and `set_rate(now, ..)` at any
@@ -61,10 +92,10 @@ stream number, epoch, and what it was (OPEN, REFUSE, FIN, DONE, RESET, WINDOW, o
   message, `Continue` is everything else, also a resend. Sizes are those of the STREAM frames with their headers.
 - `next(now, free, room)` picks a stream, whose offer is then used up. `free` is how many packets still fit into the
   congestion window, with the one being built, and `room` is what is left in that packet.
-- Control frames, `max_rate`, pacing and the pn limit are not here. `connection` sends control frames first. While one
+- Control frames, `max_rate`, pacing and the pn limit are not here. `endpoint` sends control frames first. While one
   of the others blocks, it calls `next(now, 0, 0)`, which sends nothing but keeps `next_deadline` in the future.
 - `next_deadline` is only about streams that wait for their `stream_rate`. After any other change, and when the window
-  opens, `connection` asks `next` before it sleeps.
+  opens, `endpoint` asks `next` before it sleeps.
 - A fragment must fit into an empty packet, or `next` answers `NoRoom` forever.
 
 **Async layer and transports.** They see only datagrams: `receive(now, address, bytes)`, `transmit(now, buffer)` that

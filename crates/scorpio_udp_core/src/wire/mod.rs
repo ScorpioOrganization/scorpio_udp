@@ -57,7 +57,7 @@ pub enum EncodeError {
 }
 
 /// The delivery mode of a stream (spec section 7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Qos {
     /// Best effort, any order.
     Unreliable,
@@ -107,7 +107,7 @@ impl Qos {
 }
 
 /// Reason codes (spec section 10). SPEC-GUESS: the list may still change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Reason {
     /// Regular end.
     Closed,
@@ -176,7 +176,7 @@ impl Reason {
 /// What each side announces in the handshake.
 ///
 /// The ranges of section 10 are checked by the connection logic, not here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Params {
     /// Largest datagram the side can receive.
     pub max_datagram: u16,
