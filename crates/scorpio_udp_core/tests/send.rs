@@ -12,8 +12,8 @@ fn new(qos: Qos) -> Send {
 }
 
 fn send(s: &mut Send, data: &[u8]) -> Result<(), SendError> {
-    s.send(data.to_vec()).map_err(|(e, back)| {
-        assert_eq!(back, data);
+    s.send(data.to_vec().into()).map_err(|(e, back)| {
+        assert_eq!(*back, data);
         e
     })
 }
@@ -287,7 +287,7 @@ proptest! {
                 0 => {
                     let id = accepted.len() as u8;
                     let data = vec![id; n.min(usize::from(window) * 2)];
-                    if s.send(data.clone()).is_ok() {
+                    if s.send(data.clone().into()).is_ok() {
                         accepted.push(data);
                     } else {
                         prop_assert!(lossless);

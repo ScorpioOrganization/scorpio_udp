@@ -16,11 +16,15 @@ use crate::reassembly::SlotV;
 use crate::receive::{lossless, reliable};
 use crate::wire::Qos;
 use alloc::collections::VecDeque;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use vstd::prelude::*;
 use vstd::slice::slice_subrange;
 
 verus! {
+
+/// A message that is sent. It is shared, so it can go to several peers without a copy.
+pub type Payload = Arc<Vec<u8>>;
 
 /// Why `send` did not accept a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +61,7 @@ pub struct Ready {
 
 /// A message and how it is cut.
 struct Queued {
-    data: Vec<u8>,
+    data: Payload,
     cut: Fragmentation,
 }
 
@@ -389,7 +393,7 @@ impl Send {
 
     /// Accepts a message as a whole, or gives it back. In the modes that lose messages this can drop the oldest one
     /// that waits.
-    pub fn send(&mut self, data: Vec<u8>) -> (r: Result<(), (SendError, Vec<u8>)>)
+    pub fn send(&mut self, data: Payload) -> (r: Result<(), (SendError, Payload)>)
         requires old(self).wf(),
         ensures
             final(self).wf(), final(self).follows(*old(self)),
@@ -899,6 +903,13 @@ impl Send {
         {
             self.unconfirmed.pop_front();
         }
+    }
+
+    /// The peer allows numbers below this. A WINDOW is restored against it.
+    pub fn limit(&self) -> (r: u64)
+        ensures r == self.spec_limit(),
+    {
+        self.limit
     }
 
     /// Accepts no more messages. What was accepted still goes out.

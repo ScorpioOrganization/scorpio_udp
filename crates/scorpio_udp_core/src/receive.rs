@@ -695,6 +695,14 @@ impl Receive {
         self.window.base()
     }
 
+    /// `next` has a message.
+    pub fn has_message(&self) -> (r: bool)
+        requires self.wf(),
+        ensures r <==> self.position() < self.log().len(),
+    {
+        self.waiting.len() > 0
+    }
+
     /// The number after the highest one received.
     pub fn highest(&self) -> u64 {
         self.highest

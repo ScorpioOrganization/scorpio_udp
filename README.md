@@ -1,13 +1,13 @@
 # scorpio_udp
 
-The Rust version of ScorpioUdp. So far it holds:
+The Rust version of ScorpioUdp: messages over UDP or a radio modem, in streams with different delivery modes.
 
-- `scorpio_udp_core`, the protocol logic without sockets or clocks: packet format, sequence numbers, message
-  splitting and the receive window.
-- `scorpio_udp`, the transports on tokio: UDP, the RFD radio and a network in memory for tests. See
-  `docs/transports.md`.
+- `scorpio_udp_core` is the whole protocol without sockets, clocks or threads. `Endpoint` is its entry.
+- `scorpio_udp` holds the transports on tokio: UDP, the RFD radio and a network in memory for tests. See
+  `docs/transports.md`. The driver that joins the two comes next.
 
-The rest is planned in `docs/design.md`.
+`docs/design.md` is the plan, `docs/parts.md` says how the core is divided, and `docs/spec-gaps.md` lists what the spec
+leaves open.
 
     ./scripts/check.sh
 
