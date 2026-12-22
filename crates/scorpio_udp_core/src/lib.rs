@@ -12,10 +12,12 @@
 extern crate alloc;
 
 pub mod acks;
+pub mod channel;
 pub mod congestion;
 pub mod connection;
 #[cfg(verus_only)]
 mod delivery_check;
+pub mod endpoint;
 pub mod flow;
 pub mod fragment;
 pub mod handshake;
@@ -30,6 +32,7 @@ pub mod scheduler;
 mod scheduler_check;
 pub mod send;
 pub mod seq;
+pub mod session;
 pub mod stream;
 pub mod time;
 mod waiting;

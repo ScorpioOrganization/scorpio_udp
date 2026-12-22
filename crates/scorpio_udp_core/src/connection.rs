@@ -234,7 +234,8 @@ impl Connection {
         }
     }
 
-    /// Something of a stream arrived, was acknowledged, queued, sent, taken by the application or stopped by a limit.
+    /// Something of a stream arrived, was acknowledged, queued, sent, taken by the application or stopped by a limit. A
+    /// call of the application that changed nothing does not count.
     ///
     /// `busy`: a stream has data, a control frame or a WINDOW that this side could send, that waits only for its turn or
     /// its `stream_rate`, or that is on its way. With an old value a closing connection could end before its data left.
@@ -244,6 +245,13 @@ impl Connection {
     {
         self.busy = busy;
         self.since = now;
+    }
+
+    /// The value of the last [`Connection::progress`] or [`Connection::close`].
+    pub fn is_busy(&self) -> (r: bool)
+        ensures r == self.spec_busy(),
+    {
+        self.busy
     }
 
     /// Every stream ended and every control frame is acknowledged. A connection that drains ends now.

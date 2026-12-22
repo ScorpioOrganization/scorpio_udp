@@ -29,7 +29,9 @@ The parts are built separately. This page says who owns what. It is a proposal t
 | `handshake` | one peer address: own attempt, half open records, the confirmed link with its tags, INIT, INIT_OK, REJECT | streams, limits over all peers |
 | `connection` | a confirmed connection: idle timer, keepalive, draining, CLOSE, GONE | streams, tags |
 | `scheduler` | which stream sends next: levels, guaranteed share, reserve, stream_rate | what is sent |
-| `endpoint` | puts them together: a packet in, packets and events out, one deadline | sockets, clocks |
+| `channel` | one stream number with its `stream`, `send`, `receive` and `flow`: frames in, frames and events out | packets, other streams |
+| `session` | one confirmed connection: its channels, `acks`, `history`, limits, what goes into a packet, one deadline | addresses, the handshake |
+| `endpoint` | all peers: `handshake` and `session` by address and tag, events, one deadline | sockets, clocks |
 
 ## Between the parts
 
@@ -97,6 +99,17 @@ fragment received and every message taken. The record in `history` is stream num
 - `next_deadline` is only about streams that wait for their `stream_rate`. After any other change, and when the window
   opens, `endpoint` asks `next` before it sleeps.
 - A fragment must fit into an empty packet, or `next` answers `NoRoom` forever.
+
+**`channel`, `session` and `endpoint`.** These three follow the rules above. In the text above `endpoint` means all three.
+- Whatever happens to a channel, `session` calls `settle` for it afterwards. This one place renews the offer to the
+  scheduler, the queue of control frames, the timers, the busy flag and what a closing connection waits for.
+- `session` keeps the first deadline of all streams as a lower bound. When it comes, it looks at every stream once. So a
+  packet costs the same with one stream and with 350.
+- An ACK that is due goes out first, an ACK that can wait goes behind the data if there is room.
+- A packet is counted in `history` in the same step in which it is written, so `transmit` must be followed by sending it.
+- What is proven here is that no input and no order of calls can cause a panic or break a condition of a part. That the
+  parts work together is tested: `tests/endpoint_random.rs` runs two applications on a bad network and checks P4 to P7,
+  P13, P14, P16, P18, P19 and P21.
 
 **Async layer and transports.** They see only datagrams: `receive(now, address, bytes)`, `transmit(now, buffer)` that
 fills one or several packets into a buffer, `deadline()`, and events to poll.
