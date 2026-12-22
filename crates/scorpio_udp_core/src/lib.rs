@@ -14,5 +14,8 @@ pub mod fragment;
 pub mod reassembly;
 #[cfg(verus_only)]
 mod reassembly_check;
+pub mod scheduler;
+#[cfg(verus_only)]
+mod scheduler_check;
 pub mod seq;
 pub mod wire;
