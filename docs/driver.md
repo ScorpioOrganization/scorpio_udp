@@ -4,7 +4,7 @@ The crate `scorpio_udp` runs the core on tokio. There are two ways to use it:
 
 | | For | Waiting |
 |---|---|---|
-| `endpoint::start` | one task that serves hundreds of streams, such as the bridge, and later the C interface | one source of events for everything, all other calls return at once |
+| `endpoint::start` | one task that serves hundreds of streams, such as the bridge and the C interface | one source of events for everything, all other calls return at once |
 | `socket::Socket` | programs with a task for each stream | `async` calls on `Connection` and `Stream` |
 
 ## How it works

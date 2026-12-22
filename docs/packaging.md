@@ -29,7 +29,8 @@ their own and the build fails. They are not supported.
     find_package(scorpio_udp_ffi REQUIRED)
     target_link_libraries(my_target scorpio_udp_ffi::scorpio_udp_ffi)
 
-and `#include <scorpio_udp_ffi/scorpio_udp_ffi.h>`. `ros/scorpio_udp_ffi_test` is an example.
+and `#include <scorpio_udp_ffi/scorpio_udp.hpp>` in C++17, or `<scorpio_udp_ffi/scorpio_udp_ffi.h>` in C. How to use them is
+in `docs/bindings.md`. `ros/scorpio_udp_ffi_test` is an example.
 
 ## Choices
 

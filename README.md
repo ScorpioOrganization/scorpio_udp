@@ -14,7 +14,7 @@ leaves open.
 runs format, lints, tests and proofs in Docker. Proven code is inside `verus! { }`. `ensures` says what holds
 for every input.
 
-`scorpio_udp_ffi` is the start of the C and C++ interface and is a ROS 2 package, see `docs/packaging.md`.
+`scorpio_udp_ffi` is the C and C++ interface, see `docs/bindings.md`. It is also a ROS 2 package, see `docs/packaging.md`.
 
 ## Licence
 
