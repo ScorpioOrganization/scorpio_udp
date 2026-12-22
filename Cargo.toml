@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["crates/scorpio_udp_core"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.88"
+repository = "https://github.com/ScorpioOrganization/scorpio_udp"
+license = "Apache-2.0"
+publish = false

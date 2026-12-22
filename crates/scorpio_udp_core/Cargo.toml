@@ -1,0 +1,24 @@
+[package]
+name = "scorpio_udp_core"
+description = "ScorpioUdp protocol logic without sockets, clocks or threads"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata.verus]
+verify = true
+
+[dependencies]
+# Pinned exactly: Verus and its library must be the same release. See docker/Dockerfile.
+vstd = { version = "=0.0.0-2026-12-20-0236", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+proptest = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(verus_keep_ghost)"] }

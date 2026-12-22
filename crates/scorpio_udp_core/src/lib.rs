@@ -1,0 +1,15 @@
+//! ScorpioUdp protocol logic without sockets, clocks or threads.
+//!
+//! Everything here is a plain function of its input. The async layer owns the socket and the clock and calls
+//! into this crate. Code inside `verus!` is proven: `requires` is what a caller must guarantee, `ensures` is what
+//! holds afterwards for every input. Public functions have no `requires`, so no input can make them
+//! panic. The one exception is `wf()` of a writer, which every writer satisfies.
+//!
+//! Comments marked `SPEC-GUESS` point to values that the v2 spec draft calls a guess or leaves open.
+#![no_std]
+
+extern crate alloc;
+
+pub mod fragment;
+pub mod seq;
+pub mod wire;
