@@ -35,18 +35,31 @@ Events go straight from the core to the value that waits for them, so a `Socket`
 - **A message is `Arc<Vec<u8>>`** when it is sent, so one can go to several peers without a copy, and `Vec<u8>` when it
   arrives. No dependency on `bytes`, which converts from a `Vec` without a copy.
 
+## Stress tests
+
+`tests/stress.rs` runs programs that connect, talk in all five modes, leave and crash at random, on a network with loss,
+repeated and late datagrams, and outages. It checks that every message is whole, comes at most once and in the right
+order, that a stream which ends well has delivered everything, and that no call hangs after the end of its socket.
+`STRESS_SEEDS=9000 cargo test --release -p scorpio_udp --test stress` takes about 80 seconds, and the normal run has 12 of
+them. A second test does the same over real UDP sockets with a server that is killed twice.
+
 ## CPU
 
-`cargo run --release --example bench -- SCENARIO` has the scenarios of the benchmark for the C++ version. First numbers on
-a cloud machine with 4 cores, in percent of one core for the threads of the library, sender and receiver together:
+`cargo run --release --example bench -- SCENARIO` has the scenarios of the benchmark for the C++ version. Both versions one
+after the other on the same cloud machine with 4 cores, the C++ version with `-O2`, median of 3 runs of 3 seconds. CPU is in
+percent of one core for the threads of the library, sender and receiver together. Latency is from `send` to `recv`.
 
-| Scenario | C++ | Rust |
-|---|---|---|
-| idle, 349 streams | 12.5 | below 0.1 |
-| 1,000 small messages a second | 41 | 11 |
-| 10,000 small messages a second | 88 | 49 |
-| 5,000 a second over 349 streams | 72 | 27 |
-| 10 messages of 1 MB a second | 33 | 2.3 |
-| 100 kB messages as fast as possible | 49 MB/s | 1,150 MB/s |
+| Scenario | CPU C++ | CPU Rust | Median latency C++ | Median latency Rust |
+|---|---|---|---|---|
+| idle, 349 streams | 12.0 | below 0.1 | - | - |
+| 1,000 small messages a second | 33.0 | 10.8 | 0.55 ms | 0.18 ms |
+| 10,000 small messages a second | 80.5 | 49.5 | 0.16 ms | 0.04 ms |
+| 5,000 a second over 349 streams | 63.4 | 26.2 | 0.71 ms | 0.05 ms |
+| 20 messages of 100 kB a second | 15.9 | 1.1 | 2.19 ms | 0.60 ms |
+| 10 messages of 1 MB a second | 31.6 | 2.2 | 37.10 ms | 1.48 ms |
+| 1,000 small ones a second, 1% loss | 32.7 | 10.4 | 109.60 ms | 0.18 ms |
 
-The two were measured on different days, so on machines that may differ. A comparison side by side is still to do.
+As fast as possible, with 100 kB messages: 50 MB/s with C++ and 1.2 GB/s with Rust. With small ones:
+136,000 and 341,000 a second.
+
+Not measured yet: the Jetson, and a network between two computers.
