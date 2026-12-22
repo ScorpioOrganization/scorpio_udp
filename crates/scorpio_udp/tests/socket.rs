@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use scorpio_udp::endpoint::{
-    Cause, Config, End, Ended, Params, Payload, Qos, Reason, SendError, StreamConfig, StreamError,
+    start, Cause, Config, End, Ended, Event, Params, Payload, Qos, Reason, SendError, StreamConfig, StreamError,
 };
 use scorpio_udp::memory::{Faults, MemoryNetwork};
 use scorpio_udp::socket::{ConnectError, Connection, OpenError, Socket, Stream};
@@ -434,4 +434,20 @@ async fn a_limit_for_unsent_messages_keeps_them_fresh_on_a_slow_link() {
         assert!(n * 100 > 150_000, "{n} messages");
         sender.abort();
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mapped_address_is_the_ipv4_address() {
+    let net = MemoryNetwork::new(15);
+    let (a, b) = (socket(&net, 1), socket(&net, 2));
+    let mapped = |n| SocketAddr::new("::ffff:10.0.0.1".parse().unwrap(), n);
+    let (x, y) = tokio::join!(a.connect(mapped(2)), timeout(10 * SECOND, b.accept()));
+    assert_eq!(x.unwrap().address(), addr(2));
+    drop(y);
+
+    let (endpoint, mut events) = start(net.endpoint(addr(3)), &Config::default()).unwrap();
+    endpoint.connect(mapped(4));
+    endpoint.cancel(mapped(4));
+    endpoint.connect(mapped(5));
+    assert_eq!(events.next().await, Some(Event::ConnectFailed { address: addr(5), reason: None }));
 }

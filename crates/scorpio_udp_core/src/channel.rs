@@ -68,7 +68,7 @@ pub enum Ended {
 /// What the application must know about a stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamEvent {
-    /// The peer wants to open it. Accept or refuse it.
+    /// The peer wants to open it. Accept or refuse it, unless it is withdrawn or the connection ends first.
     Asked {
         /// Mode of the stream.
         qos: Qos,
