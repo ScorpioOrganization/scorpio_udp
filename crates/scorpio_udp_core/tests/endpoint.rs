@@ -286,6 +286,20 @@ fn max_rate_holds() {
 }
 
 #[test]
+fn max_rate_counts_what_the_link_adds() {
+    let mut config = Config { max_rate: core::num::NonZeroU64::new(10_000), overhead: 100, ..Config::default() };
+    config.params.max_datagram = 100;
+    let (mut net, a, b) = Net::pair(38, &config);
+    open(&mut net, (a, b), 1, Qos::ReliableOrdered, &StreamConfig::default());
+    let (start, first) = (net.now, net.log.len());
+    net.side[0].send(net.now, a, 1, Arc::new(message(0, 20_000))).unwrap();
+    assert_eq!(receive(&mut net, 1, b, 1), message(0, 20_000));
+    let bytes: usize = net.log[first..].iter().filter(|p| p.1 == 0).map(|p| p.3.len() + 100).sum();
+    let rate = bytes as u64 * SECOND / (net.now - start);
+    assert!((8_500..10_500).contains(&rate), "{rate} bytes/s");
+}
+
+#[test]
 fn a_message_of_32_megabytes() {
     let (mut net, a, b) = Net::pair(40, &Config::default());
     let config = StreamConfig { window: 30_000, buffer: 60_000, ..StreamConfig::default() };
@@ -709,7 +723,7 @@ fn a_broken_socket_ends_everything() {
     net.connect(0, 1);
     net.connect(0, 7);
     let packets = net.log.len();
-    net.side[0].socket_failed(net.now);
+    net.side[0].end_all(net.now, Cause::SocketError);
     assert_eq!(end_of(&mut net, 0), Some(Cause::SocketError));
     assert_eq!(failed(&mut net, 0), Some(None));
     assert_eq!(failed(&mut net, 0), Some(None));

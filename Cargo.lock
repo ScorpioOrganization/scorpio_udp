@@ -459,6 +459,7 @@ dependencies = [
  "mio-serial",
  "proptest",
  "quinn-udp",
+ "scorpio_udp_core",
  "tokio",
  "tokio-serial",
 ]

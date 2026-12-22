@@ -41,6 +41,8 @@ pub struct SessionConfig {
     pub initial_rtt: u64,
     /// Most bytes per second that this side sends.
     pub max_rate: Option<NonZeroU64>,
+    /// See [`crate::endpoint::Config`].
+    pub overhead: usize,
     /// How many streams may wait for the application.
     pub max_waiting_streams: usize,
 }
@@ -335,6 +337,20 @@ impl Session {
             self.settle(i, true, now, Vec::new());
         }
         m
+    }
+
+    /// A control frame waits, for example a WINDOW because the application took messages.
+    pub fn has_control(&self) -> bool {
+        let mut any = false;
+        let mut level = 0;
+        while level < 3
+            decreases 3 - level,
+        {
+            let waiting = self.control[level].len();
+            any = any || waiting > 0;
+            level += 1;
+        }
+        any
     }
 
     /// Accepts no new messages on the stream. It ends when everything arrived in both directions.
@@ -686,7 +702,7 @@ impl Session {
             self.quiet = self.quiet.saturating_add(1);
         }
         if let Some(rate) = self.config.max_rate {
-            self.rate.sent(now, cost(packet.len().saturating_sub(before), rate));
+            self.rate.sent(now, cost(packet.len().saturating_sub(before).saturating_add(self.config.overhead), rate));
         }
         if !self.history.sent(now, draft.asks, draft.ack, draft.records) {
             self.end(now, Cause::IdleTimeout);
