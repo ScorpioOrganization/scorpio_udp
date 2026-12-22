@@ -5,8 +5,8 @@
 //! holds afterwards for every input. Public functions require at most `wf()`, which `new` gives and every method
 //! keeps, so no input can make them panic.
 //!
-//! Comments marked `SPEC-GUESS` point to values that the v2 spec draft calls a guess or leaves open. `SPEC-GAP` marks
-//! rules that it does not have, see `docs/spec-gaps.md`.
+//! The protocol is in `docs/spec.md`. Comments marked `SPEC-GUESS` point to values that it calls a guess. `SPEC-GAP` marks
+//! rules that its first approved draft did not have, and that were added to it later.
 #![no_std]
 
 extern crate alloc;
