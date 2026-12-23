@@ -1,0 +1,2 @@
+# `guard` in scorpio_udp_ffi forgets what a panic carried, because its destructor could panic too
+leak:rust_panic

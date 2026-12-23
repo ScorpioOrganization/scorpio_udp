@@ -5,9 +5,9 @@
     ./scripts/check.sh
 
 runs format, lints, tests, a build without `std`, a build with the oldest supported Rust, and the proofs. It needs only
-Docker. CI runs the same script, and `scripts/ros-check.sh` for Humble and Jazzy on x86_64 and arm64. While you work,
-`cargo test` is enough, with any Rust from 1.88 on. Everything pushed to `master` or into a pull request is checked, on
-GitHub's own runners.
+Docker. CI runs the same script, `scripts/ros-check.sh` for Humble and Jazzy on x86_64 and arm64, `scripts/threads.sh` for
+the [orders of threads](driver.md#orders-of-threads) and `scripts/sanitize.sh`. While you work, `cargo test` is enough, with
+any Rust from 1.88 on. Everything pushed to `master` or into a pull request is checked, on GitHub's own runners.
 
 A PC can emulate arm64, about 20 minutes for each distribution. The first command lasts until the next reboot:
 
@@ -27,6 +27,22 @@ This does not search for leaks, and errors of the memory order may only show on 
 | `ros/scorpio_udp_ffi_test` | the C and C++ interface, with the address sanitizer |
 
 More runs than CI does, after a deep change: `STRESS_SEEDS` and the fuzzers, both in [driver.md](driver.md).
+
+## Sanitizers
+
+    ./scripts/sanitize.sh            # both
+    ./scripts/sanitize.sh thread     # one of them
+
+runs the tests of the driver, the C interface and C++ in Docker, with the Rust code and its standard library built for the
+sanitizer. CI does the same.
+
+| Argument | Finds |
+|---|---|
+| `address` | wrong use of memory and leaks (ASan), and undefined behaviour in C and C++ (UBSan) |
+| `thread` | data races (TSan) |
+
+Rust has no UBSan. [Miri](driver.md#orders-of-threads) looks for undefined behaviour there. The two files `*.supp` in
+`docker/threads/` list what is reported and is no mistake, with the reason.
 
 ## Where to change what
 

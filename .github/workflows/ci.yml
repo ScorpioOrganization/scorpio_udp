@@ -37,12 +37,32 @@ jobs:
           git diff --cached --stat --exit-code
 
   threads:
-    name: many orders of the threads
+    name: orders of the threads with ${{ matrix.tool }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [loom, miri]
     steps:
       - *checkout
-      - run: ./scripts/threads.sh
+      - run: ./scripts/threads.sh ${{ matrix.tool }}
+
+  sanitizers:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sanitizer: address
+            name: ASan and UBSan
+          - sanitizer: thread
+            name: TSan
+    steps:
+      - *checkout
+      - run: ./scripts/sanitize.sh ${{ matrix.sanitizer }}
 
   ros:
     name: colcon ${{ matrix.distro }} ${{ matrix.arch }}

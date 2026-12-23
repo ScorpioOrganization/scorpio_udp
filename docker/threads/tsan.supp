@@ -1,0 +1,3 @@
+# tokio hands a new `ScheduledIo` to its other threads through epoll. The sanitizer knows that epoll puts them in order,
+# but not here, because tokio registers sockets on a copy of the descriptor on which it waits.
+race:RegistrationSet*allocate

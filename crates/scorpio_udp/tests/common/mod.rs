@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use std::io;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use scorpio_udp::radio::link::ByteLink;
@@ -34,7 +34,7 @@ pub struct FakeModem {
     /// The cable or the port is gone
     pub gone: bool,
     /// Where the bytes on the air arrive
-    pub peer: Option<FakeLink>,
+    peer: Option<Peer>,
     pub to_air: Vec<u8>,
     to_host: Vec<u8>,
     command: String,
@@ -92,9 +92,21 @@ impl FakeModem {
             self.last_byte = Some(now);
         }
         self.to_air.extend_from_slice(&air);
-        if let Some(peer) = &self.peer {
+        if let Some(peer) = self.peer.as_ref().and_then(Peer::link) {
             peer.arrive(&air);
         }
+    }
+}
+
+/// A [`FakeLink`] that does not keep it alive, because two modems that know each other would never be freed.
+struct Peer {
+    modem: Weak<Mutex<FakeModem>>,
+    changed: Weak<Notify>,
+}
+
+impl Peer {
+    fn link(&self) -> Option<FakeLink> {
+        Some(FakeLink { modem: self.modem.upgrade()?, changed: self.changed.upgrade()?, read_limit: usize::MAX })
     }
 }
 
@@ -140,6 +152,11 @@ impl FakeLink {
 
     pub fn modem(&self) -> MutexGuard<'_, FakeModem> {
         self.modem.lock().unwrap()
+    }
+
+    /// What this modem sends arrives at `peer`, as long as somebody else holds that one.
+    pub fn sends_to(&self, peer: &FakeLink) {
+        self.modem().peer = Some(Peer { modem: Arc::downgrade(&peer.modem), changed: Arc::downgrade(&peer.changed) });
     }
 
     pub fn set(&self, name: &str, value: u64) {

@@ -69,7 +69,7 @@ datagrams. `scripts/ros-check.sh` runs them with the address sanitizer, which al
 Rust, because that comes from `malloc`. If a test stops at once with many lines `DEADLYSIGNAL`, the kernel spreads
 addresses too far for the sanitizer of an old gcc: `sudo sysctl vm.mmap_rnd_bits=28` on the computer that runs Docker.
 
-They also passed once with the Rust code itself built for the address and the thread sanitizer. That needs an unstable
-option of the compiler, so CI does not repeat it.
+`scripts/sanitize.sh` runs them again with the Rust code itself built for the address and the thread sanitizer, see
+[maintaining.md](maintaining.md).
 
 Scenarios about bytes of the old packets have no place here. The core has its own tests for its packets.
