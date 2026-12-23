@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use scorpio_udp::transport::{RecvBatch, Transmit, Transport};
 
-use crate::endpoint::Health;
+use crate::inbox::Health;
 
 /// A transport that tells when a panic drops it. The driver owns it and drops it before anybody hears about the end, so
 /// nobody takes a bug for an error of the socket.

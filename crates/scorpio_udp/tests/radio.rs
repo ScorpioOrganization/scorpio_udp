@@ -194,8 +194,8 @@ async fn refuses_a_config_that_cannot_work_without_touching_the_modem() {
 #[tokio::test(start_paused = true)]
 async fn carries_datagrams_both_ways() {
     let (a, b) = (FakeLink::new(), FakeLink::new());
-    a.modem().peer = Some(b.clone());
-    b.modem().peer = Some(a.clone());
+    a.sends_to(&b);
+    b.sends_to(&a);
     // One after the other: the second hears the commands of neither, the first hears those of the second
     let first = open(&a, 5000).await;
     let second = open(&b, 5000).await;

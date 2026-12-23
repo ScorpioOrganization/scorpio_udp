@@ -8,7 +8,9 @@
 
 mod endpoint;
 mod guard;
+mod inbox;
 mod signal;
+mod sync;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -24,8 +26,8 @@ use std::time::{Duration, Instant};
 use scorpio_udp::endpoint::{Config, ConnectionId, Reason, StreamConfig};
 use scorpio_udp::udp::UdpConfig;
 
-use endpoint::Answer;
 use guard::guard;
+use inbox::Answer;
 
 pub use endpoint::sudp_endpoint;
 pub use types::*;

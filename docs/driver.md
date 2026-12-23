@@ -66,6 +66,12 @@ Miri is thousands of times slower than a computer, so these tests have timeouts 
 `tests/socket.rs` fails in it, because the drivers get their turn only about once a minute there and the connections count
 as lost. Miri does not know all options of UDP sockets, so all of this runs on `MemoryNetwork`.
 
+The script also runs [Loom](https://github.com/tokio-rs/loom), which goes through the orders one by one: all of them with
+two threads, and with three those with up to four interruptions of a thread. It needs its own versions of the locks, so
+`loom/` checks only one part: the wait for events of the C interface, `inbox.rs` of `scorpio_udp_ffi`. That one is written
+by hand, and a lost wake-up there would let a C program sleep for ever. The rest waits with `Notify` of tokio, which Loom
+cannot see into. `scripts/threads.sh loom` runs only this.
+
 ## Fuzzing
 
 `fuzz/` has programs for `cargo fuzz` that try random input and keep what reaches new code: `hostile_peers` plays peers

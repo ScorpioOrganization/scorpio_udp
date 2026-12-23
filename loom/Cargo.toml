@@ -1,0 +1,12 @@
+[package]
+name = "scorpio_udp_loom"
+description = "Tries every order of the threads around the events of the C interface"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+loom = "0.7"
+
+# Not part of the workspace, so that nothing else needs its packages.
+[workspace]
