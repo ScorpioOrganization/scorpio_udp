@@ -5,8 +5,9 @@
     ./scripts/check.sh
 
 runs format, lints, tests, a build without `std`, a build with the oldest supported Rust, and the proofs. It needs only
-Docker. CI runs the same script, and `scripts/ros-check.sh` for Humble and Jazzy on x86_64 and arm64. While you work,
-`cargo test` is enough, with any Rust from 1.88 on. Everything pushed to `master` or into a pull request is checked.
+Docker. CI runs the same script, and `scripts/ros-check.sh` for Humble and Jazzy on x86_64 and arm64. The arm64 part
+runs only after a merge, on our Raspberry Pi. While you work, `cargo test` is enough, with any Rust from 1.88 on.
+Everything pushed to `master` or into a pull request is checked.
 
 | Test | What it finds |
 |---|---|
