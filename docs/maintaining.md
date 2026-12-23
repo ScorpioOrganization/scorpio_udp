@@ -9,6 +9,13 @@ Docker. CI runs the same script, and `scripts/ros-check.sh` for Humble and Jazzy
 runs only after a merge, on our Raspberry Pi. While you work, `cargo test` is enough, with any Rust from 1.88 on.
 Everything pushed to `master` or into a pull request is checked.
 
+A PC can emulate arm64, about 20 minutes for each distribution. The first command lasts until the next reboot:
+
+    docker run --privileged --rm tonistiigi/binfmt --install arm64
+    DOCKER_DEFAULT_PLATFORM=linux/arm64 ./scripts/ros-check.sh humble
+
+This does not search for leaks, and errors of the memory order may only show on a real ARM processor.
+
 | Test | What it finds |
 |---|---|
 | `crates/scorpio_udp_core/tests/wire_bytes.rs` | a changed packet format, with bytes written by hand from the spec |
