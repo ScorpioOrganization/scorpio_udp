@@ -38,6 +38,14 @@ jobs:
           git add -A vendor
           git diff --cached --stat --exit-code
 
+  threads:
+    name: many orders of the threads
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - run: ./scripts/threads.sh
+
   # Never on GitHub's own ARM runners: arm64 runs on our Raspberry Pi, as in core, and not for pull requests, which would
   # wait for it while it is off.
   ros:

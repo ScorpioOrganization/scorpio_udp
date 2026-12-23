@@ -54,6 +54,18 @@ order, that a stream which ends well has delivered everything, and that no call 
 `STRESS_SEEDS=9000 cargo test --release -p scorpio_udp --test stress` takes about 80 seconds, and the normal run has 12 of
 them. A second test does the same over real UDP sockets with a server that is killed twice.
 
+## Orders of threads
+
+`tests/threads.rs` has small programs in which calls meet each other: many connect at once, a connect is given up while the
+answer comes, a shutdown meets everybody that waits, the last values are dropped on several threads. `scripts/threads.sh`
+runs them in [Miri](https://github.com/rust-lang/miri), which chooses another order of the threads for each seed and also
+finds data races and undefined behaviour in tokio and the other packages. `SEEDS=64 scripts/threads.sh` tries more orders
+than the normal 8.
+
+Miri is thousands of times slower than a computer, so these tests have timeouts of an hour. `many_tasks_at_once` in
+`tests/socket.rs` fails in it, because the drivers get their turn only about once a minute there and the connections count
+as lost. Miri does not know all options of UDP sockets, so all of this runs on `MemoryNetwork`.
+
 ## Fuzzing
 
 `fuzz/` has programs for `cargo fuzz` that try random input and keep what reaches new code: `hostile_peers` plays peers
