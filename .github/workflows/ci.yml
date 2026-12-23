@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Also on master, or a job that waits for the Raspberry Pi would hold up the next push
+  cancel-in-progress: true
 
 # No actions of other organisations: checking out is a few lines of git.
 jobs:
@@ -24,6 +25,7 @@ jobs:
         env:
           TOKEN: ${{ github.token }}
         run: |
+          find . -mindepth 1 -delete # the Raspberry Pi keeps the directory
           git init -q .
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
@@ -36,20 +38,17 @@ jobs:
           git add -A vendor
           git diff --cached --stat --exit-code
 
+  # Never on GitHub's own ARM runners: arm64 runs on our Raspberry Pi, as in core, and not for pull requests, which would
+  # wait for it while it is off.
   ros:
     name: colcon ${{ matrix.distro }} ${{ matrix.arch }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    runs-on: ${{ matrix.arch == 'arm64' && fromJSON('["self-hosted","ARM64"]') || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ matrix.arch == 'arm64' && 120 || 30 }}
     strategy:
       fail-fast: false
       matrix:
         distro: [humble, jazzy]
-        arch: [x86_64, arm64]
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
+        arch: ${{ fromJSON(github.event_name == 'pull_request' && '["x86_64"]' || '["x86_64","arm64"]') }}
     steps:
       - *checkout
       - run: ./scripts/ros-check.sh ${{ matrix.distro }}
