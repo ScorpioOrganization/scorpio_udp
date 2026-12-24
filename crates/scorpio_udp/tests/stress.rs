@@ -422,6 +422,7 @@ async fn weather(net: MemoryNetwork, all: u64, mut dice: Dice) {
             duplicate: dice.roll(20) as f64 / 100.0,
             delay: dice.time(100 * MS),
             jitter: dice.time(50 * MS),
+            ..Faults::default()
         };
         net.set_faults(if dice.one_in(2) { bad } else { good });
         let cut = Faults { loss: 1.0, ..Faults::default() };

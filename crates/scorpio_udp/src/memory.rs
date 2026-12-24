@@ -1,4 +1,4 @@
-//! A network inside the process, for tests: it loses, repeats, delays and reorders datagrams.
+//! A network inside the process, for tests: it loses, repeats, delays, reorders and damages datagrams.
 //!
 //! What happens to a datagram depends only on the seed, its two addresses and how many datagrams went that way
 //! before it. So a run that failed can be repeated with its seed. Time is the one of tokio, and tests can pause it.
@@ -26,6 +26,9 @@ pub struct Faults {
     pub delay: Duration,
     /// Up to this much is added to the delay of each, so that they pass each other.
     pub jitter: Duration,
+    /// The share that arrives damaged: up to 16 bytes cut off or appended, or one bit changed. No network should do it,
+    /// but the driver of a network card did.
+    pub damage: f64,
 }
 
 /// A datagram on its way. The order of the fields is the order of arrival.
@@ -91,7 +94,9 @@ impl Network {
         let faults = *self.link_faults.get(&(from, to)).unwrap_or(&self.faults);
         let seed = self.seed;
         let random = self.random.entry((from, to)).or_insert_with(|| link_seed(seed, from, to));
-        // Always the same number of draws, so that changing the faults does not shift what follows
+        // Always the same number of draws, so that changing the faults does not shift what follows. Damage has draws of
+        // its own, which start from this state.
+        let mut own = !*random;
         let [lost, twice, first, second] = [(); 4].map(|()| next_share(random));
         let Some(inbox) = self.inboxes.get(&to) else {
             return;
@@ -99,15 +104,31 @@ impl Network {
         if lost < faults.loss {
             return;
         }
+        let mut datagram = datagram.to_vec();
+        if next_share(&mut own) < faults.damage {
+            damage(&mut datagram, &mut own);
+        }
         let copies = if twice < faults.duplicate { 2 } else { 1 };
         let now = Instant::now();
         for jitter in [first, second].into_iter().take(copies) {
             self.sent += 1;
             let at = now + faults.delay + faults.jitter.mul_f64(jitter);
-            let arrival = Arrival { at, number: self.sent, from, datagram: datagram.to_vec() };
+            let arrival = Arrival { at, number: self.sent, from, datagram: datagram.clone() };
             lock(&inbox.queue).push(Reverse(arrival));
         }
         inbox.changed.notify_one();
+    }
+}
+
+fn damage(datagram: &mut Vec<u8>, random: &mut u64) {
+    let n = 1 + (next_random(random) % 16) as usize;
+    match next_random(random) % 3 {
+        0 => datagram.truncate(datagram.len().saturating_sub(n)),
+        1 if !datagram.is_empty() => {
+            let at = next_random(random) as usize % datagram.len();
+            datagram[at] ^= 1 << (next_random(random) % 8);
+        }
+        _ => datagram.resize((datagram.len() + n).min(SLOT_SIZE), next_random(random) as u8),
     }
 }
 

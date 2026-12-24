@@ -93,7 +93,7 @@ async fn messages_of_every_size_arrive_over_a_bad_network() {
     let net = MemoryNetwork::new(1);
     let (mut a, mut b) = pair(&net, &Config::default()).await;
     open(&mut a, &mut b, Qos::ReliableOrdered, &StreamConfig::default()).await;
-    net.set_faults(Faults { loss: 0.2, duplicate: 0.1, delay: 5 * MS, jitter: 20 * MS });
+    net.set_faults(Faults { loss: 0.2, duplicate: 0.1, delay: 5 * MS, jitter: 20 * MS, ..Faults::default() });
     let sizes = [0, 1, 1183, 1184, 2368, 5000, 200_000, 3];
     for (n, size) in sizes.into_iter().enumerate() {
         a.send(message(n, size)).unwrap();

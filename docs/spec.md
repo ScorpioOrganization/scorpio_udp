@@ -29,7 +29,7 @@ encryption.
 
 The proofs may rely on these, and on nothing else about the network:
 
-- **A1.** The network may lose, duplicate, delay and reorder datagrams. It does not deliver damaged or cut ones (UDP checksum, CRC-32 on the radio).
+- **A1.** The network may lose, duplicate, delay and reorder datagrams. It does not deliver damaged or cut ones (UDP checksum, CRC-32 on the radio). Where this does not hold, because a network card or its driver damages datagrams before the checksum is computed, messages can have wrong bytes, a connection can end with ProtocolError, and a reliable stream can stop for ever, because a fragment whose stream number was damaged is acknowledged and not sent again. A new connection works again.
 - **A2.** No datagram arrives more than 30 s after it was sent.
 - **A3.** The caller passes a clock that never goes back. The core never reads a clock itself.
 - **A4.** Nobody on the path reads our packets to forge new ones. There is no protection against such an attacker. Random tags only stop stray packets and blind guesses.

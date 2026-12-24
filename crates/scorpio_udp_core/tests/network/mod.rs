@@ -22,6 +22,20 @@ impl Dice {
         (self.next() >> 11) % n
     }
 
+    /// Cuts up to 16 bytes off, changes a bit, or appends up to 16 bytes.
+    pub fn damage(&mut self, mut bytes: Vec<u8>) -> Vec<u8> {
+        let n = 1 + self.below(16) as usize;
+        match self.below(3) {
+            0 => bytes.truncate(bytes.len().saturating_sub(n)),
+            1 if !bytes.is_empty() => {
+                let at = self.below(bytes.len() as u64) as usize;
+                bytes[at] ^= 1 << self.below(8);
+            }
+            _ => bytes.extend((0..n).map(|_| self.next() as u8)),
+        }
+        bytes
+    }
+
     pub fn random(&mut self) -> Random {
         Random { tag: (self.next() >> 32) as u32 | 1, nonce: self.next() | 1 }
     }
@@ -39,10 +53,13 @@ pub struct Link {
     pub speed: u64,
     /// With a limit: how long a datagram waits at most before its turn. One that had to wait longer is lost.
     pub queue: u64,
+    /// Percent of datagrams that arrive damaged, as after a network card or driver with a fault. A checksum of UDP does
+    /// not notice it when the card computes the checksum afterwards.
+    pub damage: u64,
 }
 
 impl Link {
-    pub const GOOD: Link = Link { loss: 0, twice: 0, way: 5 * MS, more: 0, speed: 0, queue: u64::MAX };
+    pub const GOOD: Link = Link { loss: 0, twice: 0, way: 5 * MS, more: 0, speed: 0, queue: u64::MAX, damage: 0 };
 }
 
 pub struct Net {
@@ -65,6 +82,8 @@ pub struct Net {
     pub asleep: Vec<u64>,
     /// Datagrams that found the queue full.
     pub dropped: u64,
+    /// So many bytes are cut off from datagrams of more than 1000 bytes.
+    pub cut_full: usize,
 }
 
 impl Net {
@@ -83,6 +102,7 @@ impl Net {
             stalled: 0,
             asleep: vec![0; sides],
             dropped: 0,
+            cut_full: 0,
         };
         for _ in 0..10 {
             net.dice.next();
@@ -91,8 +111,11 @@ impl Net {
     }
 
     /// A datagram starts its way.
-    pub fn put(&mut self, from: u8, to: u8, bytes: Vec<u8>) {
+    pub fn put(&mut self, from: u8, to: u8, mut bytes: Vec<u8>) {
         self.log.push((self.now, from, to, bytes.clone()));
+        if bytes.len() > 1000 {
+            bytes.truncate(bytes.len() - self.cut_full);
+        }
         let mut start = self.now.max(self.stalled);
         if let Some(time) = (bytes.len() as u64 * SECOND).checked_div(self.link.speed) {
             let free = self.free_at.entry((from, to)).or_default();
@@ -107,6 +130,11 @@ impl Net {
             return;
         }
         let copies = if self.dice.below(100) < self.link.twice { 2 } else { 1 };
+        let bytes = if self.link.damage > 0 && self.dice.below(100) < self.link.damage {
+            self.dice.damage(bytes)
+        } else {
+            bytes
+        };
         for _ in 0..copies {
             self.count += 1;
             let at = start + self.link.way + if self.link.more > 0 { self.dice.below(self.link.more) } else { 0 };
