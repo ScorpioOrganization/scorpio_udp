@@ -22,6 +22,7 @@ This does not search for leaks, and errors of the memory order may only show on 
 | `introduction.rs` | the same for the conversation in [introduction.md](introduction.md) |
 | `handshake_states.rs`, `stream_states.rs` | two sides that disagree, in every state they can reach |
 | `endpoint_random.rs`, `stream_random.rs`, `hostile.rs` | mistakes in how the parts work together, and peers that send nonsense. A failure names its seed |
+| `damaged.rs` | a crash, a hang or a link that stays dead when datagrams arrive damaged, against A1 of the spec |
 | `throughput.rs` | a slow connection on links with loss, jitter or a full queue |
 | `crates/scorpio_udp/tests/` | the driver, the API and the transports, `stress.rs` for everything at random |
 | `ros/scorpio_udp_ffi_test` | the C and C++ interface, with the address sanitizer |

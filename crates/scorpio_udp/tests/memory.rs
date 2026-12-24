@@ -103,6 +103,37 @@ async fn jitter_reorders_and_loses_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn damages_as_many_as_set_and_loses_none() {
+    let network = MemoryNetwork::new(7);
+    network.set_faults(Faults { damage: 0.3, ..Faults::default() });
+    let (a, b) = (network.endpoint(addr(1)), network.endpoint(addr(2)));
+    let whole = [0x55; 100];
+    for _ in 0..1000 {
+        send(&a, 2, &whole).await;
+    }
+    let got: Vec<_> = drain(&b).await.into_iter().map(|(_, data)| data).collect();
+    assert_eq!(got.len(), 1000);
+    let hurt: Vec<_> = got.iter().filter(|data| **data != whole).collect();
+    assert!((200..400).contains(&hurt.len()), "{}", hurt.len());
+    assert!(hurt.iter().any(|data| data.len() < 100));
+    assert!(hurt.iter().any(|data| data.len() == 100));
+    assert!(hurt.iter().any(|data| data.len() > 100));
+}
+
+#[tokio::test(start_paused = true)]
+async fn damage_does_not_change_what_is_lost() {
+    let faults = Faults { loss: 0.3, duplicate: 0.2, ..Faults::default() };
+    let whole = run(9, faults, 200).await;
+    let network = MemoryNetwork::new(9);
+    network.set_faults(Faults { damage: 1.0, ..faults });
+    let (a, b) = (network.endpoint(addr(1)), network.endpoint(addr(2)));
+    for i in 0..200u16 {
+        send(&a, 2, &i.to_be_bytes()).await;
+    }
+    assert_eq!(drain(&b).await.len(), whole.len());
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_same_seed_gives_the_same_run() {
     let faults = Faults { loss: 0.2, duplicate: 0.2, jitter: Duration::from_millis(50), ..Faults::default() };
     let first = run(42, faults, 200).await;

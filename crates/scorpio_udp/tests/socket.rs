@@ -205,11 +205,70 @@ async fn closing_the_socket_delivers_everything() {
     assert_eq!(rx.recv().await, None);
 }
 
+/// Messages may arrive with wrong bytes here. But no call hangs or panics, and all works once the damage is over.
+#[tokio::test(start_paused = true)]
+async fn damaged_datagrams_do_no_lasting_harm() {
+    let net = MemoryNetwork::new(9);
+    let (a, b) = (socket(&net, 1), socket(&net, 2));
+    tokio::spawn({
+        let b = b.clone();
+        async move {
+            while let Some(connection) = b.accept().await {
+                tokio::spawn(async move {
+                    while let Some(request) = connection.accept().await {
+                        // It may have ended since
+                        let Ok(stream) = request.accept(&StreamConfig::default()) else { continue };
+                        tokio::spawn(async move {
+                            while let Some(m) = stream.recv().await {
+                                if stream.send(m).await.is_err() {
+                                    return;
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        }
+    });
+    let mut causes = Vec::new();
+    let mut rounds = 0;
+    for round in 0..200 {
+        net.set_faults(Faults { damage: [0.001, 0.01, 0.1, 0.5][round % 4], delay: 5 * MS, ..Faults::default() });
+        let Ok(Ok(connection)) = timeout(10 * SECOND, a.connect(addr(2))).await else { continue };
+        let echo = async {
+            let stream = connection.open(1, Qos::ReliableOrdered, &StreamConfig::default()).await.ok()?;
+            for n in 0..50 {
+                stream.send(vec![n; 3000]).await.ok()?;
+                stream.recv().await?;
+            }
+            Some(())
+        };
+        // A message can wait for ever: a fragment with a damaged stream number is acknowledged and not sent again.
+        if let Ok(Some(())) = timeout(20 * SECOND, echo).await {
+            rounds += 1;
+        }
+        connection.abort();
+        causes.push(timeout(SECOND, connection.closed()).await.expect("no end after abort()"));
+    }
+    assert!((30..180).contains(&rounds), "{rounds}");
+    assert!(causes.contains(&Cause::ProtocolError) || causes.contains(&Cause::ClosedByPeer(Reason::ProtocolError)));
+    assert!(a.error().is_none() && b.error().is_none());
+
+    net.set_faults(Faults { delay: 5 * MS, ..Faults::default() });
+    let connection = a.connect(addr(2)).await.unwrap();
+    let stream = connection.open(1, Qos::ReliableOrdered, &StreamConfig::default()).await.unwrap();
+    for n in 0..100 {
+        stream.send(vec![n; 3000]).await.unwrap();
+        assert_eq!(stream.recv().await.unwrap(), vec![n; 3000]);
+    }
+    timeout(10 * SECOND, async { tokio::join!(a.close(), b.close()) }).await.expect("close hangs");
+}
+
 /// Many tasks on real threads, with streams that come and go.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn many_tasks_at_once() {
     let net = MemoryNetwork::new(8);
-    net.set_faults(Faults { loss: 0.05, duplicate: 0.05, delay: MS, jitter: 3 * MS });
+    net.set_faults(Faults { loss: 0.05, duplicate: 0.05, delay: MS, jitter: 3 * MS, ..Faults::default() });
     let mut config = Config::default();
     config.params = Params { max_ack_delay_ms: 5, ..config.params };
     let server = Socket::start(net.endpoint(addr(1)), &config).unwrap();
