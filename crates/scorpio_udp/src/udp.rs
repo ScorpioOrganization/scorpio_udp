@@ -1,6 +1,7 @@
 //! Datagrams over a UDP socket.
 //!
-//! On Linux many datagrams go to the kernel in one call (GSO) and come from it in one call (GRO and `recvmmsg`).
+//! On Linux many datagrams come from the kernel in one call (GRO and `recvmmsg`). They can also go to it in one call
+//! (GSO), see [`UdpConfig::segmentation_offload`].
 //! The kernel does not cut datagrams into IP fragments: one that is larger than the path allows is lost.
 
 use std::io::{self, IoSliceMut};
@@ -24,11 +25,15 @@ pub struct UdpConfig {
     pub recv_buffer_size: usize,
     /// The send buffer to ask for, at most `net.core.wmem_max`.
     pub send_buffer_size: usize,
+    /// Hands many datagrams to the system in one call, and the network card may cut them apart (GSO). This saves CPU
+    /// time with large messages. It is off by default, because some network drivers cut wrongly and report no error:
+    /// the one of the Jetson AGX Orin (`nvethernet`) makes each datagram 8 bytes too short.
+    pub segmentation_offload: bool,
 }
 
 impl Default for UdpConfig {
     fn default() -> Self {
-        Self { recv_buffer_size: 4 << 20, send_buffer_size: 4 << 20 }
+        Self { recv_buffer_size: 4 << 20, send_buffer_size: 4 << 20, segmentation_offload: false }
     }
 }
 
@@ -38,6 +43,7 @@ pub struct UdpTransport {
     // Watched for datagrams to read only. Watching for room to send too would wake the program after every datagram.
     socket: AsyncFd<StdUdpSocket>,
     state: UdpSocketState,
+    segmentation_offload: bool,
     address: SocketAddr,
     lost_sends: AtomicU64,
     receiving: Patience,
@@ -56,7 +62,14 @@ impl UdpTransport {
         // constructor needs `unsafe`.
         #[allow(deprecated)]
         let socket = AsyncFd::with_interest(socket, Interest::READABLE)?;
-        Ok(Self { socket, state, address, lost_sends: AtomicU64::new(0), receiving: Patience::default() })
+        Ok(Self {
+            socket,
+            state,
+            segmentation_offload: config.segmentation_offload,
+            address,
+            lost_sends: AtomicU64::new(0),
+            receiving: Patience::default(),
+        })
     }
 
     /// The address of the socket, with the port the system chose when 0 was asked for.
@@ -112,6 +125,7 @@ impl Transport for UdpTransport {
     }
 
     fn max_segments(&self) -> usize {
+        // Also without the offload: many packets from the core at once cost less, `send` cuts them
         self.state.max_gso_segments()
     }
 
@@ -127,7 +141,10 @@ impl Transport for UdpTransport {
         let destination = to_family_of(self.address, transmit.destination);
         let mut rest = transmit.contents;
         'calls: loop {
-            let segments = (MAX_CALL_BYTES / size).min(self.state.max_gso_segments()).max(1);
+            let segments = match self.segmentation_offload {
+                true => (MAX_CALL_BYTES / size).min(self.state.max_gso_segments()).max(1),
+                false => 1,
+            };
             let (now, later) = rest.split_at(rest.len().min(segments * size));
             let call = quinn_udp::Transmit {
                 destination,
