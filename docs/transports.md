@@ -33,7 +33,14 @@ A transport moves datagrams for the async part of ScorpioUdp. It knows nothing a
 
 ## UDP
 
-On Linux the socket uses GSO, GRO and `recvmmsg`. It asks for 4 MiB of receive buffer, because the default of 208 kB
+On Linux the socket receives with GRO and `recvmmsg`. It sends each datagram in a call of its own. With
+`UdpConfig::segmentation_offload` many datagrams go to the kernel in one call (GSO), which saves CPU time with large
+messages, but then the network card may cut them apart, and not every driver does that correctly. The one of the Jetson
+AGX Orin (`nvethernet`, kernel 5.15.199-tegra) makes each of them 8 bytes too short and reports no error, and the other
+side closes the connection because the packets are damaged. So turn it on only for a network card that was tested. The
+bindings for C and C++ never use it.
+
+The socket asks for 4 MiB of receive buffer, because the default of 208 kB
 overflows with large messages. The system gives at most `net.core.rmem_max`, so a computer that receives large messages
 should set that with `sysctl`. `recv_buffer_size()` tells what it got.
 

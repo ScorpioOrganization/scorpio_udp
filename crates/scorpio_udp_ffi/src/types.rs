@@ -269,8 +269,11 @@ pub(crate) fn config_from_c(c: &sudp_config) -> Option<(Config, UdpConfig)> {
         max_waiting_streams: c.max_waiting_streams as usize,
         ..Config::default()
     };
-    let udp =
-        UdpConfig { recv_buffer_size: c.socket_recv_buffer as usize, send_buffer_size: c.socket_send_buffer as usize };
+    let udp = UdpConfig {
+        recv_buffer_size: c.socket_recv_buffer as usize,
+        send_buffer_size: c.socket_send_buffer as usize,
+        ..UdpConfig::default()
+    };
     Some((config, udp))
 }
 

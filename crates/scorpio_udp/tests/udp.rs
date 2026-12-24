@@ -11,6 +11,29 @@ fn bind(addr: &str) -> UdpTransport {
     UdpTransport::bind(addr.parse().unwrap(), UdpConfig::default()).unwrap()
 }
 
+fn bind_with_offload(addr: &str) -> UdpTransport {
+    let config = UdpConfig { segmentation_offload: true, ..UdpConfig::default() };
+    UdpTransport::bind(addr.parse().unwrap(), config).unwrap()
+}
+
+/// The datagrams that one call of the system brings, for each entry of it. More than one means that the sender did
+/// not cut them.
+async fn datagrams_in_each_entry(from: UdpTransport) -> Vec<usize> {
+    let to = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let state = quinn_udp::UdpSocketState::new((&to).into()).unwrap();
+    let transmit = Transmit { destination: to.local_addr().unwrap(), contents: &[7; 1000], segment_size: 100 };
+    from.send(transmit).await.unwrap();
+    let mut buffer = [0; 65_536];
+    let mut entries = Vec::new();
+    while entries.iter().sum::<usize>() < 10 {
+        let mut meta = [quinn_udp::RecvMeta::default()];
+        // Loopback delivers before the send returns
+        state.recv((&to).into(), &mut [std::io::IoSliceMut::new(&mut buffer)], &mut meta).unwrap();
+        entries.push(meta[0].len.div_ceil(meta[0].stride));
+    }
+    entries
+}
+
 async fn receive(at: &UdpTransport, count: usize) -> Vec<(SocketAddr, Vec<u8>)> {
     let mut batch = RecvBatch::new();
     let mut got = Vec::new();
@@ -30,7 +53,12 @@ async fn sends_and_receives_with_the_address_of_the_sender() {
 
 #[tokio::test]
 async fn many_datagrams_of_one_transmit_arrive_as_datagrams() {
-    let (a, b) = (bind("127.0.0.1:0"), bind("127.0.0.1:0"));
+    many_datagrams_arrive(bind("127.0.0.1:0")).await;
+    many_datagrams_arrive(bind_with_offload("127.0.0.1:0")).await;
+}
+
+async fn many_datagrams_arrive(a: UdpTransport) {
+    let b = bind("127.0.0.1:0");
     // More than the kernel takes in one call: 64 segments, and 65507 bytes.
     for (size, count) in [(100, 200), (1200, 150), (1472, 50)] {
         let mut contents = Vec::new();
@@ -128,7 +156,7 @@ async fn a_batch_holds_only_what_the_last_receive_brought() {
 
 #[tokio::test]
 async fn lost_sends_counts_datagrams_and_port_zero_keeps_the_batching() {
-    let a = bind("127.0.0.1:0");
+    let a = bind_with_offload("127.0.0.1:0");
     let before = a.max_segments();
     let destination = "127.0.0.1:0".parse().unwrap();
     a.send(Transmit { destination, contents: &[1; 250], segment_size: 100 }).await.unwrap();
@@ -144,4 +172,16 @@ async fn a_cancelled_receive_leaves_no_old_datagrams_in_the_batch() {
     timeout(Duration::from_secs(5), b.recv(&mut batch)).await.unwrap().unwrap();
     assert!(timeout(Duration::from_millis(20), b.recv(&mut batch)).await.is_err());
     assert!(batch.is_empty(), "{batch:?}");
+}
+
+/// The network driver of the Jetson cuts them 8 bytes too short, without an error.
+#[tokio::test]
+async fn the_network_card_does_not_cut_datagrams_unless_asked_to() {
+    let from = bind("127.0.0.1:0");
+    assert_eq!(datagrams_in_each_entry(from).await, [1; 10]);
+    // Shows that the check above can see it
+    let from = bind_with_offload("127.0.0.1:0");
+    if from.max_segments() > 1 {
+        assert_eq!(datagrams_in_each_entry(from).await, [10]);
+    }
 }
