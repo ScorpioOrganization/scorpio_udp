@@ -1,0 +1,44 @@
+name: Fuzzing
+
+# Random input for longer than the tests of a pull request may take. Each run goes on from what the last one found.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: ${{ matrix.fuzzer }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        fuzzer: [hostile_peers, wire, radio_framing]
+    steps:
+      - name: Check out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      # A key is never written twice, so each run saves a new one and starts from the newest.
+      - uses: actions/cache@v4
+        with:
+          path: fuzz/corpus
+          key: corpus-${{ matrix.fuzzer }}-${{ github.run_id }}
+          restore-keys: corpus-${{ matrix.fuzzer }}-
+      - run: ./scripts/fuzz.sh 3000 ${{ matrix.fuzzer }}
+      - name: Upload the input that failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failed-${{ matrix.fuzzer }}
+          path: fuzz/artifacts
+          if-no-files-found: ignore
