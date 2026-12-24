@@ -75,12 +75,15 @@ cannot see into. `scripts/threads.sh loom` runs only this.
 ## Fuzzing
 
 `fuzz/` has programs for `cargo fuzz` that try random input and keep what reaches new code: `hostile_peers` plays peers
-that send anything against an endpoint, `wire` decodes packets, and `radio_framing` reads a damaged stream of bytes. They need
-`cargo install cargo-fuzz` and, without a nightly compiler, `RUSTC_BOOTSTRAP=1`:
+that send anything against an endpoint, `wire` decodes packets, and `radio_framing` reads a damaged stream of bytes. In Docker,
+600 seconds each, or only one of them:
 
-    RUSTC_BOOTSTRAP=1 cargo fuzz run hostile_peers -- -max_len=4000 -max_total_time=600
+    ./scripts/fuzz.sh 600
+    ./scripts/fuzz.sh 600 hostile_peers
 
-CI does not run them. The normal tests play a few hundred of the same games with random input.
+CI runs each for 50 minutes a week, from the input that earlier runs kept. When one fails, its input is a file of the run.
+Put it into `fuzz/artifacts/` and repeat it with `RUSTC_BOOTSTRAP=1 cargo fuzz run NAME FILE`, which needs
+`cargo install cargo-fuzz`. The normal tests play a few hundred of the same games with random input.
 
 ## CPU
 

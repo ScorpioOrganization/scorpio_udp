@@ -26,7 +26,7 @@ This does not search for leaks, and errors of the memory order may only show on 
 | `crates/scorpio_udp/tests/` | the driver, the API and the transports, `stress.rs` for everything at random |
 | `ros/scorpio_udp_ffi_test` | the C and C++ interface, with the address sanitizer |
 
-More runs than CI does, after a deep change: `STRESS_SEEDS` and the fuzzers, both in [driver.md](driver.md).
+CI runs the fuzzers once a week. More runs after a deep change: `STRESS_SEEDS` and `scripts/fuzz.sh`, both in [driver.md](driver.md).
 
 ## Sanitizers
 
