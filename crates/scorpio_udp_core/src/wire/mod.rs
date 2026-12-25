@@ -47,6 +47,16 @@ pub enum DecodeError {
     ZeroWindow,
 }
 
+impl DecodeError {
+    /// What is left of a correct DATA packet that lost its end either decodes or gives one of these errors, see
+    /// [`model::cut_body`]. All others show that something else is wrong.
+    pub fn is_cut(self) -> (r: bool)
+        ensures r <==> cut_error(self),
+    {
+        matches!(self, DecodeError::Truncated | DecodeError::NoFrames)
+    }
+}
+
 /// Why something was not written. The buffer is unchanged then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncodeError {

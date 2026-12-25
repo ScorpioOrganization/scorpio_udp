@@ -29,7 +29,7 @@ encryption.
 
 The proofs may rely on these, and on nothing else about the network:
 
-- **A1.** The network may lose, duplicate, delay and reorder datagrams. It does not deliver damaged or cut ones (UDP checksum, CRC-32 on the radio). Where this does not hold, because a network card or its driver damages datagrams before the checksum is computed, messages can have wrong bytes, a connection can end with ProtocolError, and a reliable stream can stop for ever, because a fragment whose stream number was damaged is acknowledged and not sent again. A new connection works again.
+- **A1.** The network may lose, duplicate, delay and reorder datagrams. It does not deliver damaged or cut ones (UDP checksum, CRC-32 on the radio). Where this does not hold, because a network card or its driver damages datagrams before the checksum is computed, messages can have wrong bytes, a connection can end with ProtocolError (a datagram that only lost its end is mostly treated as lost, see section 9), and a reliable stream can stop for ever, because a fragment whose stream number was damaged is acknowledged and not sent again. A new connection works again.
 - **A2.** No datagram arrives more than 30 s after it was sent.
 - **A3.** The caller passes a clock that never goes back. The core never reads a clock itself.
 - **A4.** Nobody on the path reads our packets to forge new ones. There is no protection against such an attacker. Random tags only stop stray packets and blind guesses.
@@ -89,7 +89,7 @@ The low bits of STREAM are flags: 1 = FIRST fragment of a message, 2 = LAST frag
 
 ### 3.3 Decoding
 
-Decoding is a pure function from bytes to a packet or an error. A DATA packet is decoded completely before any frame has an effect. Unknown first bytes, frames that run past the end, missing or left over bytes, counts of 0 where 1 is required and a `count` larger than the packet are errors. A receiver buffer has room for one byte more than max_datagram, so a datagram that is too large is noticed and dropped instead of being cut.
+Decoding is a pure function from bytes to a packet or an error. A DATA packet is decoded completely before any frame has an effect. Unknown first bytes, frames that run past the end, missing or left over bytes, counts of 0 where 1 is required and a `count` larger than the packet are errors. An error is *cut* when a frame runs past the end or no frame is there at all. What is left of a correct DATA packet that lost its end either decodes or gives such an error (P24). A receiver buffer has room for one byte more than max_datagram, so a datagram that is too large is noticed and dropped instead of being cut.
 
 ### 3.4 Links without datagrams
 
@@ -359,7 +359,7 @@ Priority only works for packets that are still in the library. When the radio ha
 
 ## 9. Malformed and unexpected input
 
-Before the tag is known to be right, bad input is dropped in silence and only counted. After that the peer is one of ours and has a bug, so the connection ends loudly instead of hanging.
+Before the tag is known to be right, bad input is dropped in silence and only counted. After that the peer is one of ours and has a bug, so the connection ends loudly instead of hanging. The exception is a cut packet. A faulty network card or driver makes those from correct packets, maybe many each second, and a new connection for each of them would cost much more than a lost packet.
 
 | Input | Reaction |
 |---|---|
@@ -368,7 +368,8 @@ Before the tag is known to be right, bad input is dropped in silence and only co
 | INIT_OK or REJECT that matches no attempt, INIT_OK with params outside the ranges of section 10 | drop, count |
 | DATA with an unknown tag | GONE, rate limited |
 | DATA with a known tag from another address | drop, count |
-| DATA with a known tag that does not decode, or that has no frame | CLOSE(ProtocolError). For a HALF_OPEN record it goes out once and nobody remembers it. If it is lost, the next packet of the peer draws GONE |
+| DATA with a known tag that is cut, see section 3.3 | like a lost packet: drop, count, no ACK. It does not count as a sign of life for idle_timeout and does not confirm a HALF_OPEN record |
+| DATA with a known tag that does not decode for another reason | CLOSE(ProtocolError). For a HALF_OPEN record it goes out once and nobody remembers it. If it is lost, the next packet of the peer draws GONE |
 | A restored pn, seq or limit below 0, or an ACK for a pn that was never sent | CLOSE(ProtocolError) |
 | Duplicate pn, or a pn not above the floor | drop, see section 8 |
 | Frame for an incarnation that is not live | ignore the frame |
@@ -448,6 +449,7 @@ The core is a function `(state, event, now) -> (state, packets, notifications, n
 | P21 | After an event was handled the next deadline is later than now (no busy loop) | proven for the parts with a timer |
 | P22 | A level with data ready goes next after a limited number of bytes from other levels, and inside a level every stream gets its turn (no starvation) | proven, `scheduler` |
 | P23 | With a rate limit the messages started in t seconds are at most stream_rate × (t + 10 ms) plus one message | proven, `scheduler` |
+| P24 | What is left of the frames of a correct DATA packet that lost its end either decodes or gives a cut error, never another one | proven, `wire` |
 
 The rules for the handshake, the life of a stream and the scheduler were first checked as small [models](models/README.md), before any Rust was written.
 

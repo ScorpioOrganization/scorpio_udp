@@ -350,6 +350,9 @@ typedef struct {
   uint64_t received_bytes;
   /* Packets of the peer that did not arrive although a later one did. It falls when one was only late. */
   uint64_t missing;
+  /* Packets of the peer that arrived without their end. They are treated as lost, so missing has them too. Only a fault
+   * of a network card or its driver does this. */
+  uint64_t cut;
 } sudp_statistics;
 
 /* Also after the end of the connection. SUDP_NOT_CONNECTED if there is none, or it was released. */

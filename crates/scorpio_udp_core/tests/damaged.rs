@@ -189,3 +189,20 @@ fn a_driver_that_cuts_full_datagrams_8_bytes_short() {
     pair.net.cut_full = 0;
     pair.check_that_all_works(1);
 }
+
+/// A new connection for each cut packet would cost most of the time, so such a packet only counts as lost.
+#[test]
+fn a_link_that_cuts_some_datagrams_keeps_the_connection() {
+    for seed in 0..6 {
+        let mut pair = Pair::new(seed, &Config::default());
+        pair.net.link = Link { cut: [1, 5][seed as usize % 2], ..Link::GOOD };
+        pair.talk(30 * SECOND, |net| if net.dice.below(2) == 0 { net.dice.below(6000) as usize } else { 100 });
+        assert!(pair.causes.is_empty(), "seed {seed}: {:?}", pair.causes);
+        for number in 0..MODES.len() as u16 {
+            let count = pair.got.iter().filter(|(n, _)| *n == number).count();
+            assert!(count > 1200, "seed {seed}: {count} of 1500 messages on stream {number}");
+        }
+        let cut: u64 = (0..2).map(|i| pair.net.side[i].statistics(pair.ids[i].unwrap()).unwrap().cut).sum();
+        assert!(cut > 10, "seed {seed}: {cut} packets were cut");
+    }
+}

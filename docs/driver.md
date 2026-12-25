@@ -46,6 +46,9 @@ The numbers only grow, except `missing`. A program that wants the loss or the da
 difference between two moments. While nothing gets through there is no loss to see, because a packet counts as lost only
 when a later one arrived.
 
+`cut` counts packets of the peer that arrived without their end. Anything above 0 points to a faulty network card or driver
+on one of the two computers. They are part of `missing` too.
+
 ## Stress tests
 
 `tests/stress.rs` runs programs that connect, talk in all five modes, leave and crash at random, on a network with loss,

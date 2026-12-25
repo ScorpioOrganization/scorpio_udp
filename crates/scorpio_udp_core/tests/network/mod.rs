@@ -56,10 +56,13 @@ pub struct Link {
     /// Percent of datagrams that arrive damaged, as after a network card or driver with a fault. A checksum of UDP does
     /// not notice it when the card computes the checksum afterwards.
     pub damage: u64,
+    /// The same, but these only lack their last 8 bytes.
+    pub cut: u64,
 }
 
 impl Link {
-    pub const GOOD: Link = Link { loss: 0, twice: 0, way: 5 * MS, more: 0, speed: 0, queue: u64::MAX, damage: 0 };
+    pub const GOOD: Link =
+        Link { loss: 0, twice: 0, way: 5 * MS, more: 0, speed: 0, queue: u64::MAX, damage: 0, cut: 0 };
 }
 
 pub struct Net {
@@ -132,6 +135,11 @@ impl Net {
         let copies = if self.dice.below(100) < self.link.twice { 2 } else { 1 };
         let bytes = if self.link.damage > 0 && self.dice.below(100) < self.link.damage {
             self.dice.damage(bytes)
+        } else {
+            bytes
+        };
+        let bytes = if self.link.cut > 0 && self.dice.below(100) < self.link.cut {
+            bytes[..bytes.len().saturating_sub(8)].to_vec()
         } else {
             bytes
         };

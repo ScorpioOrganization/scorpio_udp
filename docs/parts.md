@@ -78,7 +78,8 @@ fragment received and every message taken. The record in `history` is stream num
   it to their `on_packet`. Only then ask `on_data(tag)`. Without this the peer gets GONE where CLOSE must be repeated.
 - A new tag must differ from `uses_tag` and from the tags of those connections.
 - All frames of a packet are decoded before `on_data`, because a packet with an error must not confirm a half open
-  record. `on_bad_data(tag)` removes the record and gives the tag for the CLOSE.
+  record. A cut packet is dropped before all this. For any other error `on_bad_data(tag)` removes the record and gives the
+  tag for the CLOSE.
 - When a link is confirmed, `endpoint` makes a `Connection`. When that ends it calls `disconnected(own_tag)`, which
   leaves a newer link alone.
 - `on_packet(has_close, now)` comes before the frames, with `has_close` when one of them is CLOSE. A CLOSE never draws a
