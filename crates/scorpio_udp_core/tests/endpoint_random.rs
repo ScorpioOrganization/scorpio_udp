@@ -349,10 +349,10 @@ fn reliable(qos: Qos) -> bool {
 
 /// Links like Ethernet, a bad one, a very bad one, and the radio.
 const LINKS: [Link; 4] = [
-    Link { loss: 0, twice: 0, way: MS / 2, more: 0, speed: 0, queue: u64::MAX, damage: 0 },
-    Link { loss: 10, twice: 5, way: 10 * MS, more: 20 * MS, speed: 0, queue: u64::MAX, damage: 0 },
-    Link { loss: 40, twice: 20, way: 20 * MS, more: 100 * MS, speed: 0, queue: u64::MAX, damage: 0 },
-    Link { loss: 5, twice: 0, way: 100 * MS, more: 0, speed: 20_000, queue: u64::MAX, damage: 0 },
+    Link { loss: 0, twice: 0, way: MS / 2, more: 0, ..Link::GOOD },
+    Link { loss: 10, twice: 5, way: 10 * MS, more: 20 * MS, ..Link::GOOD },
+    Link { loss: 40, twice: 20, way: 20 * MS, more: 100 * MS, ..Link::GOOD },
+    Link { loss: 5, twice: 0, way: 100 * MS, more: 0, speed: 20_000, ..Link::GOOD },
 ];
 
 fn config(link: usize) -> Config {

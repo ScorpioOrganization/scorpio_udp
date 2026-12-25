@@ -87,7 +87,7 @@ fn a_large_message_takes_a_few_round_trips() {
 fn loss_is_repaired() {
     let (mut net, a, b) = Net::pair(4, &Config::default());
     open(&mut net, (a, b), 1, Qos::ReliableOrdered, &StreamConfig::default());
-    net.link = Link { loss: 20, twice: 10, way: 5 * MS, more: 10 * MS, speed: 0, queue: u64::MAX, damage: 0 };
+    net.link = Link { loss: 20, twice: 10, way: 5 * MS, more: 10 * MS, speed: 0, ..Link::GOOD };
     for n in 0..200 {
         net.side[0].send(net.now, a, 1, Arc::new(message(n, 3000))).unwrap();
     }
@@ -304,7 +304,7 @@ fn a_message_of_32_megabytes() {
     let (mut net, a, b) = Net::pair(40, &Config::default());
     let config = StreamConfig { window: 30_000, buffer: 60_000, ..StreamConfig::default() };
     open(&mut net, (a, b), 1, Qos::ReliableOrdered, &config);
-    net.link = Link { loss: 1, twice: 0, way: MS, more: 0, speed: 100_000_000, queue: u64::MAX, damage: 0 };
+    net.link = Link { loss: 1, twice: 0, way: MS, more: 0, speed: 100_000_000, ..Link::GOOD };
     let start = net.now;
     assert!(net.side[0].send(net.now, a, 1, Arc::new(message(0, 32 << 20))).is_ok());
     net.side[0].send(net.now, a, 1, Arc::new(message(1, 10))).unwrap();
@@ -514,6 +514,47 @@ fn a_known_tag_with_nonsense_ends_the_connection() {
     assert_eq!(end_of(&mut net, 1), Some(Cause::ProtocolError));
     let there = Some(Cause::ClosedByPeer(Reason::ProtocolError));
     net.until("the peer learns it", SECOND, |n| end_of(n, 0) == there);
+}
+
+/// Whatever is missing at its end, the message in it arrives, because the packet is not acknowledged.
+#[test]
+fn a_packet_without_its_end_counts_as_lost() {
+    let (mut net, a, b) = Net::pair(58, &Config::default());
+    open(&mut net, (a, b), 1, Qos::ReliableOrdered, &StreamConfig::default());
+    net.run(SECOND);
+    for left in 9..17 {
+        net.link.loss = 100;
+        let sent = net.log.len();
+        net.side[0].send(net.now, a, 1, Arc::new(vec![left as u8; 50])).unwrap();
+        net.settle();
+        net.link.loss = 0;
+        let whole = net.log[sent].3.clone();
+        let before = (net.side[1].dropped(), net.side[1].statistics(b).unwrap());
+        net.side[1].receive(net.now, 0, &whole[..left], 77);
+        let after = (net.side[1].dropped(), net.side[1].statistics(b).unwrap());
+        assert_eq!((after.0, after.1.cut), (before.0 + 1, before.1.cut + 1), "{left} bytes left");
+        assert_eq!(after.1.received_bytes, before.1.received_bytes + left as u64);
+        assert_eq!(after.1.received, before.1.received);
+        assert_eq!(receive(&mut net, 1, b, 1), vec![left as u8; 50]);
+    }
+    assert_eq!((end_of(&mut net, 0), end_of(&mut net, 1)), (None, None));
+}
+
+/// A half open record stays too, so the next packet of the peer confirms it.
+#[test]
+fn a_first_packet_without_its_end_does_not_stop_the_handshake() {
+    let mut net = Net::new(59, 2, &Config::default());
+    net.connect(0, 1);
+    let first = |net: &Net| net.log.iter().find(|p| p.1 == 0 && p.3[0] == 0x1C).map(|p| p.3.clone());
+    net.until("the first DATA", SECOND, |n| {
+        n.link.loss = if n.log.iter().any(|p| p.1 == 1) { 100 } else { 0 };
+        first(n).is_some()
+    });
+    let whole = first(&net).unwrap();
+    net.side[1].receive(net.now, 0, &whole[..9], 77);
+    net.link.loss = 0;
+    net.connected(0, 1);
+    assert!(net.log.iter().all(|p| p.1 == 0 || p.3[0] != 0x1D), "no GONE");
 }
 
 #[test]

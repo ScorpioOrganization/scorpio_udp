@@ -574,6 +574,7 @@ impl<A: Copy + PartialEq> Endpoint<A> {
                             _ => self.on_unknown(now, from, dst_tag),
                         }
                     }
+                    Err(e) if e.is_cut() => self.on_cut_data(now, from, dst_tag, bytes.len()),
                     Err(_) => self.on_bad_data(now, from, dst_tag),
                 }
             }
@@ -720,7 +721,23 @@ impl<A: Copy + PartialEq> Endpoint<A> {
         }
     }
 
-    /// DATA that does not decode. A peer that knows the tag has a bug, so its connection ends.
+    /// DATA that lacks its end, because of a fault of a network card or its driver. It is as good as lost: nothing in it
+    /// has an effect and nobody acknowledges it, so the peer sends again what still matters.
+    fn on_cut_data(&mut self, now: u64, from: A, tag: u32, size: usize)
+        requires old(self).wf(),
+        ensures final(self).wf(),
+    {
+        if let Some(k) = self.find_tag(tag) {
+            if self.held[k].address == from {
+                self.held[k].session.on_cut(size);
+            }
+        }
+        // It counts it, and answers with GONE if the tag is not known.
+        self.on_unknown(now, from, tag);
+    }
+
+    /// DATA that cannot come from a correct peer, not even cut. A peer that knows the tag has a bug, so its connection
+    /// ends.
     fn on_bad_data(&mut self, now: u64, from: A, tag: u32)
         requires old(self).wf(),
         ensures final(self).wf(),

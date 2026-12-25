@@ -90,6 +90,9 @@ pub struct Statistics {
     /// Packets of the peer that did not arrive although a later one did. It falls when one was only
     /// late, unless that one was so late that it was ignored.
     pub missing: u64,
+    /// Packets of the peer that arrived without their end. They are treated as lost, so `missing` has them too. Only a
+    /// fault of a network card or its driver does this.
+    pub cut: u64,
 }
 
 /// A frame that an acknowledgement or a loss is about.
@@ -418,7 +421,7 @@ impl Session {
             events: VecDeque::new(),
             counts: Statistics {
                 round_trip: None, variation: 0, sent: 0, sent_bytes: 0, acknowledged: 0, lost: 0, received: 0,
-                received_bytes: 0, missing: 0,
+                received_bytes: 0, missing: 0, cut: 0,
             },
             ended: None,
             tallies: Ghost(Tallies { busy: Set::empty(), loud: Set::empty(), waits: Set::empty() }),
@@ -646,6 +649,17 @@ impl Session {
     {
         if let Some(cause) = self.connection.on_gone() {
             self.finish(cause);
+        }
+    }
+
+    /// A DATA packet of `size` bytes with the tag of this side that lacks its end. It is only counted.
+    pub fn on_cut(&mut self, size: usize)
+        requires old(self).wf(),
+        ensures final(self).wf(),
+    {
+        if self.is_alive() {
+            self.counts.received_bytes = self.counts.received_bytes.saturating_add(size as u64);
+            self.counts.cut = self.counts.cut.saturating_add(1);
         }
     }
 

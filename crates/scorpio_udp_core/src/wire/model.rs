@@ -163,6 +163,9 @@ pub open spec fn check_body(b: Seq<u8>) -> Result<Seq<FrameV>, DecodeError> {
     if b.len() == 0 { Err(DecodeError::NoFrames) } else { parse_all(b) }
 }
 
+/// The only errors that a packet can have because its end is missing.
+pub open spec fn cut_error(e: DecodeError) -> bool { e is Truncated || e is NoFrames }
+
 pub open spec fn encode_all(fs: Seq<FrameV>) -> Seq<u8>
     decreases fs.len(),
 {
@@ -175,6 +178,47 @@ pub open spec fn all_valid(fs: Seq<FrameV>) -> bool { forall|i: int| 0 <= i < fs
 pub proof fn parse_bounds(b: Seq<u8>)
     ensures parse(b) matches Ok((f, n)) ==> 1 <= n <= b.len(),
 {
+}
+
+/// P24: the first `k` bytes of a correct packet body either decode or have an error that says so.
+pub proof fn cut_body(b: Seq<u8>, k: int)
+    requires check_body(b) is Ok, 0 <= k <= b.len(),
+    ensures check_body(b.take(k)) matches Err(e) ==> cut_error(e),
+{
+    cut_frames(b, k);
+}
+
+proof fn cut_frames(b: Seq<u8>, k: int)
+    requires parse_all(b) is Ok, 0 <= k <= b.len(),
+    ensures parse_all(b.take(k)) matches Err(e) ==> cut_error(e),
+    decreases b.len(),
+{
+    if k == 0 {
+        return;
+    }
+    let c = b.take(k);
+    assert(forall|i: int| 0 <= i < k ==> c[i] == b[i]);
+    parse_bounds(b);
+    let n = parse(b)->Ok_0.1;
+    if head_size(b[0]) <= k {
+        if 0x10 <= b[0] <= 0x13 {
+            // It runs to the end, so what is left of it is a frame too.
+            assert(parse(c)->Ok_0.1 == k);
+            assert(parse_all(c.subrange(k, k)) is Ok);
+        } else if n <= k {
+            if n >= 10 {
+                assert(c.subrange(10, n) =~= b.subrange(10, n));
+            }
+            assert(parse(c) is Ok && parse(c)->Ok_0.1 == n);
+            let rest = b.subrange(n, b.len() as int);
+            assert(c.subrange(n, k) =~= rest.take(k - n));
+            cut_frames(rest, k - n);
+            assert(parse_all(c.subrange(n, k)) matches Err(e) ==> parse_all(c) == Err::<Seq<FrameV>, DecodeError>(e));
+        } else {
+            assert(b[0] >= 0x14 ==> u16_at(c, 8) == u16_at(b, 8));
+            assert(parse(c) == Err::<(FrameV, int), DecodeError>(DecodeError::Truncated));
+        }
+    }
 }
 
 // Reading a number back from where it was written. The big proofs below hide the arithmetic and use only these.

@@ -74,6 +74,17 @@ proptest! {
         }
     }
 
+    /// What is left without the end either decodes or says that the end is missing.
+    #[test]
+    fn cut_packets_say_so(frames in vec(frame(), 1..8), left: prop::sample::Index) {
+        let mut w = DataWriter::new(Vec::new(), 4000, 1, 1).unwrap();
+        for o in &frames { with(o, |f| w.push(&f)).unwrap(); }
+        let packet = w.finish().unwrap();
+        let left = 9 + left.index(packet.len() - 9);
+        let Ok(Packet::Data { body, .. }) = Packet::decode(&packet[..left]) else { panic!() };
+        if let Err(e) = body.check() { prop_assert!(e.is_cut(), "{e:?}"); }
+    }
+
     /// Random bytes behind a valid first byte. Most are refused, so this mainly looks for panics.
     #[test]
     fn any_bytes(mut bytes in vec(any::<u8>(), 0..1500), kind in 0x18u8..0x1F, frame in 0u8..0x19) {

@@ -160,6 +160,7 @@ pub struct sudp_statistics {
     pub received: u64,
     pub received_bytes: u64,
     pub missing: u64,
+    pub cut: u64,
 }
 
 #[repr(C)]
@@ -170,8 +171,18 @@ pub struct sudp_message {
 }
 
 pub(crate) fn statistics_to_c(s: &Statistics) -> sudp_statistics {
-    let Statistics { round_trip, variation, sent, sent_bytes, acknowledged, lost, received, received_bytes, missing } =
-        *s;
+    let Statistics {
+        round_trip,
+        variation,
+        sent,
+        sent_bytes,
+        acknowledged,
+        lost,
+        received,
+        received_bytes,
+        missing,
+        cut,
+    } = *s;
     // One of 0 was measured on a very short way and must not look like none.
     let round_trip_us = round_trip.map_or(0, |r| r.max(1));
     let variation_us = variation;
@@ -185,6 +196,7 @@ pub(crate) fn statistics_to_c(s: &Statistics) -> sudp_statistics {
         received,
         received_bytes,
         missing,
+        cut,
     }
 }
 

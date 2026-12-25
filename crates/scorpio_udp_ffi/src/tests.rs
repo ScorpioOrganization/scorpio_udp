@@ -138,7 +138,7 @@ fn the_structs_of_the_header_are_those_of_the_code() {
             kind, qos, connection, unconfirmed, end, cause, reason, address, stream, awaited
         }
         sudp_statistics {
-            round_trip_us, variation_us, sent, sent_bytes, acknowledged, lost, received, received_bytes, missing
+            round_trip_us, variation_us, sent, sent_bytes, acknowledged, lost, received, received_bytes, missing, cut
         }
         sudp_message { data, size, capacity }
     }
@@ -549,10 +549,11 @@ fn every_number_of_the_statistics_gets_to_its_place() {
         received: 7,
         received_bytes: 8,
         missing: 9,
+        cut: 10,
     };
     let c = statistics_to_c(&s);
     assert_eq!([c.round_trip_us, c.variation_us, c.sent, c.sent_bytes, c.acknowledged, c.lost], [1, 2, 3, 4, 5, 6]);
-    assert_eq!([c.received, c.received_bytes, c.missing], [7, 8, 9]);
+    assert_eq!([c.received, c.received_bytes, c.missing, c.cut], [7, 8, 9, 10]);
     s.round_trip = Some(0);
     assert_eq!(statistics_to_c(&s).round_trip_us, 1);
     s.round_trip = None;
