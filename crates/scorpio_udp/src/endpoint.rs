@@ -370,6 +370,12 @@ impl Endpoint {
         self.call(|state, now| state.core.reset_stream(now, connection, number));
     }
 
+    /// Drops the messages that no packet took yet, for example because the link is broken and they will be too old when
+    /// it works again. Without effect in the reliable modes.
+    pub fn drop_waiting(&self, connection: ConnectionId, number: u16) {
+        self.call(|state, now| state.core.drop_waiting(now, connection, number));
+    }
+
     /// Changes the priority of the messages of this side.
     pub fn set_level(&self, connection: ConnectionId, number: u16, level: Level) {
         self.call(|state, _| state.core.set_level(connection, number, level));

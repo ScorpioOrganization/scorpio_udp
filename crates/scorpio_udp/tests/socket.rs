@@ -498,6 +498,38 @@ async fn a_limit_for_unsent_messages_keeps_them_fresh_on_a_slow_link() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn what_waits_for_a_broken_link_can_be_dropped() {
+    for drop in [false, true] {
+        let net = MemoryNetwork::new(17);
+        let (x, y) = pair(&net).await;
+        let config = StreamConfig { depth: 1, ..StreamConfig::default() };
+        let mut open = Vec::new();
+        for number in [1, 2] {
+            let (tx, rx) = tokio::join!(x.open(number, Qos::Unreliable, &config), async {
+                y.accept().await.unwrap().accept(&config).unwrap()
+            });
+            open.push((tx.unwrap(), rx));
+        }
+        let [(commands, received), (others, _others)] = <[_; 2]>::try_from(open).unwrap();
+        net.set_faults(Faults { loss: 1.0, ..Faults::default() });
+        // The other stream fills the congestion window, so the command has to wait.
+        for _ in 0..500 {
+            others.try_send(vec![0; 100]).unwrap();
+            sleep(MS).await;
+        }
+        commands.try_send(vec![1]).unwrap();
+        sleep(500 * MS).await;
+        if drop {
+            commands.drop_waiting();
+        }
+        net.set_faults(Faults::default());
+        sleep(2 * SECOND).await;
+        commands.try_send(vec![2]).unwrap();
+        assert_eq!(received.recv().await.unwrap(), [if drop { 2 } else { 1 }]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_mapped_address_is_the_ipv4_address() {
     let net = MemoryNetwork::new(15);
     let (a, b) = (socket(&net, 1), socket(&net, 2));

@@ -527,6 +527,17 @@ impl Session {
         r
     }
 
+    /// Drops the messages that wait on a best-effort stream.
+    pub fn drop_waiting(&mut self, now: u64, number: u16)
+        requires old(self).wf(),
+        ensures final(self).wf(),
+    {
+        if let Some(i) = self.find_alive(number) {
+            self.entries[i].channel.drop_waiting();
+            self.settle(i, false, now, Vec::new());
+        }
+    }
+
     /// The next message. After `None` the event [`StreamEvent::Readable`] says when there is another one.
     pub fn recv(&mut self, now: u64, number: u16) -> (r: Option<Vec<u8>>)
         requires old(self).wf(),

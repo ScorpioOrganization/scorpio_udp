@@ -403,6 +403,18 @@ impl Channel {
         r
     }
 
+    /// Drops the messages that wait, see [`Send::drop_waiting`].
+    pub fn drop_waiting(&mut self)
+        requires old(self).wf(),
+        ensures final(self).wf(),
+    {
+        if let Some(data) = &mut self.data {
+            if let Some(send) = &mut data.send {
+                send.drop_waiting();
+            }
+        }
+    }
+
     /// Takes the next message.
     pub fn recv(&mut self) -> (r: Option<Vec<u8>>)
         requires old(self).wf(),
