@@ -121,7 +121,7 @@ pub struct Send {
     stream: Ghost<spec_fn(int) -> SlotV>,
     /// Every message that was started, with its first number. For the proof only.
     log: Ghost<Seq<(int, Seq<u8>)>>,
-    /// Every message that was accepted. For the proof only.
+    /// Every message that was accepted, without those that [`Send::drop_waiting`] dropped. For the proof only.
     accepted: Ghost<Seq<Seq<u8>>>,
 }
 
@@ -352,7 +352,7 @@ impl Send {
             log_matches(self.log(), self.stream(), self.spec_payload(), self.spec_next()),
             // Nothing that was accepted is lost or reordered.
             lossless(self.spec_qos()) && self.is_empty() ==> self.accepted() == sent_part(self.log()),
-            // The newest message is never dropped.
+            // The newest message is never dropped, except by `drop_waiting`.
             self.is_empty() && self.accepted().len() > 0 ==>
                 self.log().len() > 0 && self.accepted().last() == self.log().last().1,
     {
@@ -987,6 +987,27 @@ impl Send {
             forall|q: int| #[trigger] final(self).pending(q) == old(self).pending(q),
     {
         self.closed = true;
+    }
+
+    /// Drops the messages that wait, in the best-effort modes. One that is started goes on. Without effect in the reliable
+    /// modes and after `close`.
+    pub fn drop_waiting(&mut self)
+        requires old(self).wf(),
+        ensures
+            final(self).wf(), final(self).follows(*old(self)),
+            final(self).log() == old(self).log(), final(self).spec_limit() == old(self).spec_limit(),
+            forall|q: int| #[trigger] final(self).pending(q) == old(self).pending(q),
+            reliable(old(self).spec_qos()) || old(self).spec_final() is Some ==>
+                final(self).accepted() == old(self).accepted(),
+            !reliable(old(self).spec_qos()) && old(self).spec_final() is None ==>
+                final(self).is_empty() && final(self).accepted() == sent_part(old(self).log()),
+    {
+        if self.closed || self.is_reliable() {
+            return;
+        }
+        self.waiting.clear();
+        self.behind = 0;
+        self.accepted = Ghost(sent_part(self.log@));
     }
 
     /// `final` for FIN: the number of fragments of the whole stream. `None` before `close`.

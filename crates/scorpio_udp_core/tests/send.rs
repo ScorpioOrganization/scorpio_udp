@@ -138,6 +138,48 @@ fn unreliable_drops_the_oldest_waiting_message_but_not_a_started_one() {
 }
 
 #[test]
+fn what_waits_can_be_dropped() {
+    for (qos, dropped) in [(Unreliable, true), (LatestOnly, true), (ReliableUnordered, false), (ReliableOrdered, false)]
+    {
+        let mut s = new(qos);
+        send(&mut s, b"0000").unwrap();
+        assert!(s.sent(0));
+        send(&mut s, b"1").unwrap();
+        s.drop_waiting();
+        send(&mut s, b"2").unwrap();
+        // The started message goes on, and no number is left out.
+        let (mut left, mut numbers) = (vec![b"00".to_vec(), b"2".to_vec()], vec![1, 2]);
+        if !dropped {
+            left.insert(1, b"1".to_vec());
+            numbers.push(3);
+        }
+        let all = drain(&mut s);
+        assert_eq!(all.iter().map(|p| p.3.clone()).collect::<Vec<_>>(), left, "{qos:?}");
+        assert_eq!(all.iter().map(|p| p.0).collect::<Vec<_>>(), numbers, "{qos:?}");
+    }
+}
+
+#[test]
+fn a_reliable_mode_drops_nothing() {
+    for qos in [ReliableUnordered, ReliableOrdered, ReliableLatestOnly] {
+        let mut s = new(qos);
+        send(&mut s, b"1").unwrap();
+        s.drop_waiting();
+        assert_eq!(data(&mut s), [b"1"], "{qos:?}");
+    }
+}
+
+#[test]
+fn nothing_is_dropped_after_close() {
+    let mut s = new(Unreliable);
+    send(&mut s, b"1").unwrap();
+    s.close();
+    let last = s.last();
+    s.drop_waiting();
+    assert_eq!((s.last(), data(&mut s)), (last, vec![b"1".to_vec()]));
+}
+
+#[test]
 fn latest_replaces_the_waiting_message() {
     for qos in [LatestOnly, ReliableLatestOnly] {
         let mut s = new(qos);

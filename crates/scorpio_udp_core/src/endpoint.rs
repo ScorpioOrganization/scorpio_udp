@@ -492,6 +492,17 @@ impl<A: Copy + PartialEq> Endpoint<A> {
         }
     }
 
+    /// Drops the messages that wait on a best-effort stream. Without such a stream it does nothing.
+    pub fn drop_waiting(&mut self, now: u64, connection: ConnectionId, number: u16)
+        requires old(self).wf(),
+        ensures final(self).wf(),
+    {
+        if let Some(k) = self.find(connection) {
+            self.held[k].session.drop_waiting(now, number);
+            self.collect(k, now);
+        }
+    }
+
     /// Changes the priority of the messages of this side. Without such a stream it does nothing.
     pub fn set_level(&mut self, connection: ConnectionId, number: u16, level: Level)
         requires old(self).wf(),

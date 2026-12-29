@@ -728,6 +728,12 @@ impl Stream {
         wait(self.shared(), &self.news, |state, _| self.lane(state).ended).await
     }
 
+    /// Drops the messages that no packet took yet, for example because the link is broken and they will be too old when
+    /// it works again. Without effect in the reliable modes.
+    pub fn drop_waiting(&self) {
+        self.shared().call(|state, now| state.core.drop_waiting(now, self.connection.id, self.number));
+    }
+
     /// Changes the priority of the messages of this side.
     pub fn set_level(&self, level: Level) {
         self.shared().call(|state, _| state.core.set_level(self.connection.id, self.number, level));
