@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use common::FakeLink;
 use scorpio_udp::radio::framing::encode_frame;
-use scorpio_udp::radio::{OpenError, RadioConfig, RadioStatistics, RadioTransport};
+use scorpio_udp::radio::{read_modem, write_modem, OpenError, RadioConfig, RadioStatistics, RadioTransport};
 use scorpio_udp::transport::{RecvBatch, Transmit, Transport};
 use tokio::time::{sleep, timeout, Instant};
 
@@ -176,6 +176,97 @@ async fn a_modem_that_does_not_tell_about_encryption_may_have_it_off() {
     let link = FakeLink::new();
     link.modem().settings.retain(|&(name, _)| name != "ENCRYPTION_LEVEL");
     assert!(open(&link, 500).await.is_unencrypted());
+}
+
+const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+#[tokio::test(start_paused = true)]
+async fn reads_who_the_modem_is() {
+    let link = FakeLink::new();
+    let info = read_modem(&link, true).await.unwrap();
+    assert_eq!(info.identity, "RFD SiK 3.64 on RFD900X2");
+    assert_eq!(info.settings["NETID"], 25);
+    // In any case, because firmware differs in it
+    assert!(info.has_key("00112233445566778899aabbccddeeff") && !info.has_key(KEY));
+    assert!(!format!("{info:?}").contains("AABB"), "{info:?}");
+    assert!(!link.modem().command_mode);
+
+    let info = read_modem(&link, false).await.unwrap();
+    assert!(!info.has_key("00112233445566778899aabbccddeeff"), "nobody asked for it");
+    link.modem().identity = "";
+    assert_eq!(read_modem(&link, false).await.unwrap().identity, "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn changed_settings_are_there_after_the_restart() {
+    let link = FakeLink::new();
+    link.modem().missed_escapes = 1;
+    write_modem(&link, &[("NETID", 7), ("SERIAL_SPEED", 115)], Some(KEY)).await.unwrap();
+    assert_eq!(link.modem().saves, 1);
+    assert!(!link.modem().command_mode);
+    let info = read_modem(&link, true).await.unwrap();
+    assert_eq!((info.settings["NETID"], info.settings["SERIAL_SPEED"]), (7, 115));
+    assert!(info.has_key(KEY));
+    // Nothing of it went on the air.
+    let air = String::from_utf8_lossy(&link.modem().to_air).into_owned();
+    assert!(!air.contains("ATS") && !air.contains(KEY), "{air}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn writes_to_a_modem_that_misses_the_escape() {
+    let link = FakeLink::new();
+    link.modem().missed_escapes = 1;
+    write_modem(&link, &[("NETID", 7)], Some(KEY)).await.unwrap();
+    assert_eq!(read_modem(&link, true).await.unwrap().settings["NETID"], 7);
+    let air = String::from_utf8_lossy(&link.modem().to_air).into_owned();
+    assert!(!air.contains("ATS") && !air.contains(KEY), "{air}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_key_never_goes_to_a_modem_that_sends_it_on() {
+    let link = FakeLink::new();
+    link.modem().missed_escapes = 100;
+    let error = write_modem(&link, &[], Some(KEY)).await.unwrap_err();
+    assert!(matches!(error, OpenError::NoAnswer), "{error}");
+    assert!(!String::from_utf8_lossy(&link.modem().to_air).contains(KEY));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_value_changes_nothing() {
+    let link = FakeLink::new();
+    link.modem().refuses = vec!["RTSCTS"];
+    let error = write_modem(&link, &[("NETID", 7), ("RTSCTS", 1)], None).await.unwrap_err();
+    assert!(matches!(&error, OpenError::Refused(what) if what == "RTSCTS=1"), "{error}");
+    assert_eq!(link.modem().saves, 0);
+    assert_eq!(read_modem(&link, false).await.unwrap().settings["NETID"], 25);
+
+    let error = write_modem(&link, &[("NOT_THERE", 1)], None).await.unwrap_err();
+    assert!(matches!(error, OpenError::Refused(_)), "{error}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_modem_that_dies_while_it_is_written_is_an_error() {
+    for last in ["ATS2", "AT&E", "AT&W"] {
+        let link = FakeLink::new();
+        link.modem().dies_at = Some(last);
+        let error = write_modem(&link, &[("NETID", 7)], Some(KEY)).await.unwrap_err();
+        assert!(matches!(error, OpenError::NoAnswer), "{last}: {error}");
+        assert_eq!(read_modem(&link, false).await.unwrap().settings["NETID"], 25);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn opens_with_what_was_read_before() {
+    let link = FakeLink::new();
+    let info = read_modem(&link, false).await.unwrap();
+    link.modem().to_air.clear();
+    let radio = Radio::with_modem(link.clone(), config(500), info.clone()).unwrap();
+    assert_eq!(radio.modem_settings()["NETID"], 25);
+    assert_eq!(link.modem().to_air, [0]);
+
+    link.set("MAVLINK", 1);
+    let info = read_modem(&link, false).await.unwrap();
+    assert!(matches!(Radio::with_modem(link, config(500), info), Err(OpenError::Settings(_))));
 }
 
 #[tokio::test(start_paused = true)]

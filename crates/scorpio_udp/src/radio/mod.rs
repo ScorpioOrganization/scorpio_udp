@@ -18,6 +18,8 @@ use crate::udp::canonical;
 use framing::{encode_frame, max_datagram_in, max_frame_size, FrameDecoder};
 use link::ByteLink;
 
+pub use modem::{read_modem, write_modem, ModemInfo};
+
 /// What the transport needs to know about the radio.
 #[derive(Debug, Clone)]
 pub struct RadioConfig {
@@ -57,6 +59,8 @@ pub enum OpenError {
     NoAnswer,
     /// The settings of the modem do not fit.
     Settings(String),
+    /// The modem does not take this change.
+    Refused(String),
 }
 
 impl std::fmt::Display for OpenError {
@@ -68,6 +72,7 @@ impl std::fmt::Display for OpenError {
                 f.write_str("the radio modem does not answer: is it powered and connected, and is the baud rate right?")
             }
             Self::Settings(problems) => write!(f, "the settings of the radio modem do not fit: {problems}"),
+            Self::Refused(what) => write!(f, "the radio modem refuses {what}"),
         }
     }
 }
@@ -141,6 +146,12 @@ impl<L: ByteLink> RadioTransport<L> {
     /// Asks the modem for its settings and checks them. Takes about 3 s, up to 15 s when it does not answer. The
     /// peer drops what reaches it of this.
     pub async fn open(link: L, config: RadioConfig) -> Result<Self, OpenError> {
+        Self::check_config(&config)?;
+        let info = read_modem(&link, false).await?;
+        Self::with_modem(link, config, info)
+    }
+
+    fn check_config(config: &RadioConfig) -> Result<usize, OpenError> {
         if config.byte_rate == 0 {
             return Err(OpenError::Config("byte_rate of the radio is not set"));
         }
@@ -151,7 +162,13 @@ impl<L: ByteLink> RadioTransport<L> {
         if max_datagram_size == 0 {
             return Err(OpenError::Config("air_frame_size of the radio is not enough for any datagram"));
         }
-        let settings = modem::check(&link, config.air_frame_size).await?;
+        Ok(max_datagram_size)
+    }
+
+    /// As [`RadioTransport::open`], with what [`read_modem`] just told about the modem.
+    pub fn with_modem(link: L, config: RadioConfig, modem: ModemInfo) -> Result<Self, OpenError> {
+        let max_datagram_size = Self::check_config(&config)?;
+        modem::check(&modem.settings, config.air_frame_size)?;
         // Ends what the peer got of the commands, or it would take them for the start of the first frame
         link.try_write(&[0]).map_err(OpenError::Link)?;
         Ok(Self {
@@ -159,7 +176,7 @@ impl<L: ByteLink> RadioTransport<L> {
             // As `connect` writes it.
             config: RadioConfig { peer: canonical(config.peer), ..config },
             max_datagram_size,
-            settings,
+            settings: modem.settings,
             sending: Mutex::new(Sending { busy_until: Instant::now(), unfinished_frame: false }),
             decoder: Mutex::new(FrameDecoder::new(LARGEST_DATAGRAM)),
             counts: Counts::default(),
