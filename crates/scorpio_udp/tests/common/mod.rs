@@ -17,9 +17,28 @@ const GUARD_TIME: Duration = Duration::from_secs(1);
 /// commands, "ATI5" lists the settings and "ATO" switches back.
 pub struct FakeModem {
     pub settings: Vec<(&'static str, u64)>,
+    /// What "ATI" says, nothing when empty
+    pub identity: &'static str,
+    pub key: String,
+    /// Changes of these are an "ERROR"
+    pub refuses: Vec<&'static str>,
+    /// Changes of these are an "OK" without an effect
+    pub ignores: Vec<&'static str>,
+    /// Loses its power when it gets this command
+    pub dies_at: Option<&'static str>,
+    /// Bytes get lost: in the next answer that has the first text, the second one is there instead
+    pub garbles: Option<(&'static str, &'static str)>,
+    /// How often "AT&W" wrote the settings
+    pub saves: u32,
+    /// What it has after a restart
+    saved: Option<(Vec<(&'static str, u64)>, String)>,
+    /// Deaf until then
+    starting: Option<Instant>,
     pub command_mode: bool,
     /// Not there at all otherwise
     pub connected: bool,
+    /// Takes "+++" without an "OK"
+    pub says_no_ok: bool,
     /// Ignores this many "+++"
     pub missed_escapes: u32,
     /// Takes at most this many bytes of one write
@@ -50,13 +69,58 @@ impl FakeModem {
                 self.missed_escapes -= 1;
             } else {
                 self.command_mode = true;
-                self.to_host.extend_from_slice(b"OK\r\n");
+                self.to_host.extend_from_slice(if self.says_no_ok { b"" } else { b"OK\r\n" });
             }
         }
     }
 
+    /// What was not saved is lost.
+    fn restart(&mut self) {
+        if let Some((settings, key)) = self.saved.take() {
+            (self.settings, self.key) = (settings, key);
+        }
+        self.command_mode = false;
+        self.command.clear();
+        self.escapes = 0;
+        self.starting = Some(Instant::now() + Duration::from_millis(1500));
+    }
+
     fn run_command(&mut self) {
-        match std::mem::take(&mut self.command).as_str() {
+        let command = std::mem::take(&mut self.command);
+        if self.dies_at.is_some_and(|last| command.starts_with(last)) {
+            self.dies_at = None;
+            self.restart();
+            return;
+        }
+        // Changes are lost at a restart unless they were saved
+        if (command.starts_with("ATS") || command.starts_with("AT&E=")) && self.saved.is_none() {
+            self.saved = Some((self.settings.clone(), self.key.clone()));
+        }
+        let said = self.to_host.len();
+        match command.as_str() {
+            "ATI" if !self.identity.is_empty() => {
+                self.to_host.extend_from_slice(format!("{}\r\n", self.identity).as_bytes());
+            }
+            "AT&E?" => self.to_host.extend_from_slice(format!("{}\r\n", self.key).as_bytes()),
+            "AT&W" => {
+                self.saved = None;
+                self.saves += 1;
+                self.to_host.extend_from_slice(b"OK\r\n");
+            }
+            "ATZ" => self.restart(),
+            set if set.starts_with("AT&E=") => {
+                self.key = set[5..].to_owned();
+                self.to_host.extend_from_slice(b"OK\r\n");
+            }
+            set if set.starts_with("ATS") && set.contains('=') => {
+                let (number, value) = set[3..].split_once('=').unwrap();
+                let (name, old) = &mut self.settings[number.parse::<usize>().unwrap()];
+                let refused = self.refuses.contains(name);
+                if !refused && !self.ignores.contains(name) {
+                    *old = value.parse().unwrap();
+                }
+                self.to_host.extend_from_slice(if refused { b"ERROR\r\n" } else { b"OK\r\n" });
+            }
             "ATI5" => {
                 for (number, (name, value)) in self.settings.iter().enumerate() {
                     self.to_host.extend_from_slice(format!("S{number}:{name}={value}\r\n").as_bytes());
@@ -66,6 +130,12 @@ impl FakeModem {
             "" => {}
             _ => self.to_host.extend_from_slice(b"ERROR\r\n"),
         }
+        let answer = String::from_utf8_lossy(&self.to_host[said..]).into_owned();
+        if let Some((right, wrong)) = self.garbles.filter(|(right, _)| answer.contains(right)) {
+            self.garbles = None;
+            self.to_host.truncate(said);
+            self.to_host.extend_from_slice(answer.replace(right, wrong).as_bytes());
+        }
     }
 
     fn write(&mut self, data: &[u8]) {
@@ -73,6 +143,9 @@ impl FakeModem {
             return;
         }
         let now = Instant::now();
+        if self.starting.is_some_and(|until| now < until) {
+            return;
+        }
         self.update(now);
         let mut air = Vec::new();
         for &byte in data {
@@ -131,8 +204,18 @@ impl FakeLink {
                 ("ENCRYPTION_LEVEL", 1),
                 ("AIR_FRAMELEN", 120),
             ],
+            identity: "RFD SiK 3.64 on RFD900X2",
+            key: "00112233445566778899AABBCCDDEEFF".to_owned(),
+            refuses: Vec::new(),
+            ignores: Vec::new(),
+            dies_at: None,
+            garbles: None,
+            saves: 0,
+            saved: None,
+            starting: None,
             command_mode: false,
             connected: true,
+            says_no_ok: false,
             missed_escapes: 0,
             write_limit: usize::MAX,
             unsent: 0,
