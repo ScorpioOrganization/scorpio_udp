@@ -26,6 +26,8 @@ pub struct FakeModem {
     pub ignores: Vec<&'static str>,
     /// Loses its power when it gets this command
     pub dies_at: Option<&'static str>,
+    /// Bytes get lost: in the next answer that has the first text, the second one is there instead
+    pub garbles: Option<(&'static str, &'static str)>,
     /// How often "AT&W" wrote the settings
     pub saves: u32,
     /// What it has after a restart
@@ -35,6 +37,8 @@ pub struct FakeModem {
     pub command_mode: bool,
     /// Not there at all otherwise
     pub connected: bool,
+    /// Takes "+++" without an "OK"
+    pub says_no_ok: bool,
     /// Ignores this many "+++"
     pub missed_escapes: u32,
     /// Takes at most this many bytes of one write
@@ -65,7 +69,7 @@ impl FakeModem {
                 self.missed_escapes -= 1;
             } else {
                 self.command_mode = true;
-                self.to_host.extend_from_slice(b"OK\r\n");
+                self.to_host.extend_from_slice(if self.says_no_ok { b"" } else { b"OK\r\n" });
             }
         }
     }
@@ -92,6 +96,7 @@ impl FakeModem {
         if (command.starts_with("ATS") || command.starts_with("AT&E=")) && self.saved.is_none() {
             self.saved = Some((self.settings.clone(), self.key.clone()));
         }
+        let said = self.to_host.len();
         match command.as_str() {
             "ATI" if !self.identity.is_empty() => {
                 self.to_host.extend_from_slice(format!("{}\r\n", self.identity).as_bytes());
@@ -124,6 +129,12 @@ impl FakeModem {
             "ATO" => self.command_mode = false,
             "" => {}
             _ => self.to_host.extend_from_slice(b"ERROR\r\n"),
+        }
+        let answer = String::from_utf8_lossy(&self.to_host[said..]).into_owned();
+        if let Some((right, wrong)) = self.garbles.filter(|(right, _)| answer.contains(right)) {
+            self.garbles = None;
+            self.to_host.truncate(said);
+            self.to_host.extend_from_slice(answer.replace(right, wrong).as_bytes());
         }
     }
 
@@ -198,11 +209,13 @@ impl FakeLink {
             refuses: Vec::new(),
             ignores: Vec::new(),
             dies_at: None,
+            garbles: None,
             saves: 0,
             saved: None,
             starting: None,
             command_mode: false,
             connected: true,
+            says_no_ok: false,
             missed_escapes: 0,
             write_limit: usize::MAX,
             unsent: 0,

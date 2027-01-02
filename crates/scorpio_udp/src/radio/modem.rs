@@ -1,6 +1,6 @@
 //! The command mode of an RFD modem, in which it tells and changes its settings.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::time::Duration;
 
@@ -85,8 +85,9 @@ async fn ask(link: &impl ByteLink, command: &str, duration: Duration, silence: D
     read_text(link, duration, |_| false, silence).await
 }
 
-/// Switches the modem to commands and returns its settings, empty when it does not answer.
-async fn enter(link: &impl ByteLink) -> io::Result<Listed> {
+/// Switches the modem to commands. Returns its settings, empty when it does not answer, and whether it was in data mode
+/// before.
+async fn enter(link: &impl ByteLink) -> io::Result<(Listed, bool)> {
     let between = 50 * MS;
     read_text(link, GUARD_TIME, |_| false, GUARD_TIME).await?;
     for _ in 0..2 {
@@ -94,12 +95,27 @@ async fn enter(link: &impl ByteLink) -> io::Result<Listed> {
         read_text(link, between, |_| false, between).await?;
     }
     link.try_write(b"+")?;
-    read_text(link, GUARD_TIME + SHORT, |text| text.contains("OK\r\n"), GUARD_TIME + SHORT).await?;
+    let is_ok = |text: &str| text.contains("OK\r\n");
+    let switched = is_ok(&read_text(link, GUARD_TIME + SHORT, is_ok, GUARD_TIME + SHORT).await?);
     // It can still be in command mode, when this program was killed there. "+++" is a wrong command then, and this
     // ends it, so the rest works without an "OK" too.
     ask(link, "", SHORT, SHORT).await?;
-    // The list takes 0.1 s at 57600 baud
-    Ok(parse(&ask(link, "ATI5", 1500 * MS, 300 * MS).await?))
+    Ok((list(link).await?, switched))
+}
+
+/// All settings, empty when the answer is damaged or missing.
+async fn list(link: &impl ByteLink) -> io::Result<Listed> {
+    // It takes 0.1 s at 57600 baud
+    let settings = parse(&ask(link, "ATI5", 1500 * MS, 300 * MS).await?);
+    let numbers: BTreeSet<u32> = settings.values().map(|(number, _)| *number).collect();
+    // A number that lost a digit belongs to another setting
+    Ok(if numbers.len() == settings.len() { settings } else { Listed::new() })
+}
+
+/// What was not saved is gone afterwards.
+async fn restart(link: &impl ByteLink) -> io::Result<()> {
+    ask(link, "ATZ", SHORT, SHORT).await?;
+    read_text(link, 2000 * MS, |_| false, 2000 * MS).await.map(drop)
 }
 
 /// Switches back to data.
@@ -141,12 +157,20 @@ fn find_key(text: &str) -> Option<String> {
 }
 
 /// Asks a modem for its type, its settings and, with `ask_key`, its encryption key. It is back in data mode
-/// afterwards. Takes about 3 s, up to 15 s when it does not answer. The peer gets some of this as data.
+/// afterwards, and was restarted if it was in command mode before. Takes about 3 s, up to 15 s when it does not
+/// answer. The peer gets some of this as data.
 pub async fn read_modem(link: &impl ByteLink, ask_key: bool) -> Result<ModemInfo, OpenError> {
     let mut best = None;
-    for _ in 0..ATTEMPTS {
+    for attempt in 1..=ATTEMPTS {
         let info = async {
-            let settings: Settings = enter(link).await?.into_iter().map(|(name, (_, value))| (name, value)).collect();
+            let (listed, switched) = enter(link).await?;
+            if !listed.is_empty() && !switched && attempt < ATTEMPTS {
+                // Somebody was stopped there. The list may have changes that only count after a restart.
+                // The last attempt takes a modem that never says "OK" as it is.
+                restart(link).await?;
+                return Ok(None);
+            }
+            let settings: Settings = listed.into_iter().map(|(name, (_, value))| (name, value)).collect();
             let (mut identity, mut key) = (String::new(), None);
             if !settings.is_empty() {
                 identity = find_identity(&ask(link, "ATI", 1000 * MS, 200 * MS).await?);
@@ -155,10 +179,13 @@ pub async fn read_modem(link: &impl ByteLink, ask_key: bool) -> Result<ModemInfo
                 }
             }
             leave(link).await?;
-            Ok(ModemInfo { identity, settings, key })
+            Ok(Some(ModemInfo { identity, settings, key }))
         };
-        let info = info.await.map_err(OpenError::Link)?;
-        let has_all = NEEDED.iter().all(|&name| info.settings.contains_key(name));
+        let Some(info) = info.await.map_err(OpenError::Link)? else {
+            continue;
+        };
+        let has_key = !ask_key || info.key.is_some();
+        let has_all = has_key && NEEDED.iter().all(|&name| info.settings.contains_key(name));
         if !info.settings.is_empty() {
             best = Some(info);
         }
@@ -178,7 +205,7 @@ pub async fn write_modem(link: &impl ByteLink, changes: &[(&str, u64)], key: Opt
     let mut numbers = BTreeMap::new();
     for _ in 0..ATTEMPTS {
         // The answer also shows that the next commands do not go on the air as data. One of them has the key.
-        numbers = enter(link).await.map_err(OpenError::Link)?;
+        (numbers, _) = enter(link).await.map_err(OpenError::Link)?;
         if !numbers.is_empty() {
             break;
         }
@@ -198,12 +225,24 @@ pub async fn write_modem(link: &impl ByteLink, changes: &[(&str, u64)], key: Opt
         if let Some(key) = key {
             order(link, &format!("AT&E={key}"), "the encryption key").await?;
         }
+        // One damaged list must not change how this side talks to the modem, or which peer it hears.
+        let now = list(link).await.map_err(OpenError::Link)?;
+        let value = |list: &Listed, name: &str| list.get(name).map(|(_, value)| *value);
+        for &(name, wanted) in changes {
+            if value(&now, name) != Some(wanted) {
+                return Err(OpenError::Refused(format!("{name}={wanted}")));
+            }
+        }
+        for name in KEPT.iter().filter(|name| changes.iter().all(|(changed, _)| changed != *name)) {
+            if value(&now, name) != value(&numbers, name) {
+                return Err(OpenError::Refused(format!("to keep its {name}")));
+            }
+        }
         order(link, "AT&W", "to save its settings").await
     };
     let result = result.await;
     // Also after an error: what was not saved is gone then
-    ask(link, "ATZ", SHORT, SHORT).await.map_err(OpenError::Link)?;
-    read_text(link, 2000 * MS, |_| false, 2000 * MS).await.map_err(OpenError::Link)?;
+    restart(link).await.map_err(OpenError::Link)?;
     result
 }
 
@@ -221,6 +260,9 @@ async fn order(link: &impl ByteLink, command: &str, what: &str) -> Result<(), Op
         Err(OpenError::NoAnswer)
     }
 }
+
+/// Without the right ones nobody reaches the modem or its peer.
+const KEPT: [&str; 3] = ["SERIAL_SPEED", "RTSCTS", "NETID"];
 
 /// Settings that the transport cannot work without.
 const NEEDED: [&str; 2] = ["AIR_FRAMELEN", "MAVLINK"];

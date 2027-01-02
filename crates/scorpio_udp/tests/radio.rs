@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use common::FakeLink;
 use scorpio_udp::radio::framing::encode_frame;
+use scorpio_udp::radio::link::ByteLink;
 use scorpio_udp::radio::{read_modem, write_modem, OpenError, RadioConfig, RadioStatistics, RadioTransport};
 use scorpio_udp::transport::{RecvBatch, Transmit, Transport};
 use tokio::time::{sleep, timeout, Instant};
@@ -253,6 +254,46 @@ async fn a_modem_that_dies_while_it_is_written_is_an_error() {
         assert!(matches!(error, OpenError::NoAnswer), "{last}: {error}");
         assert_eq!(read_modem(&link, false).await.unwrap().settings["NETID"], 25);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn changes_without_a_restart_do_not_count() {
+    // The program was killed while it wrote, or "ATZ" got lost: the modem lists values that it does not use.
+    let link = FakeLink::new();
+    link.modem().command_mode = true;
+    link.try_write(b"ATS2=7\r\n").unwrap();
+    assert_eq!(link.modem().settings[2], ("NETID", 7));
+    assert_eq!(read_modem(&link, false).await.unwrap().settings["NETID"], 25);
+    assert!(!link.modem().command_mode);
+}
+
+#[tokio::test(start_paused = true)]
+async fn works_with_a_modem_that_never_says_ok_to_the_escape() {
+    let link = FakeLink::new();
+    link.modem().says_no_ok = true;
+    assert_eq!(read_modem(&link, false).await.unwrap().settings["NETID"], 25);
+    assert!(!link.modem().command_mode);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_damaged_list_does_not_change_another_setting() {
+    // The number of NETID lost its end, with and without the line that has this number.
+    for (right, saves) in [("S2:NETID", 1), ("S1:SERIAL_SPEED=57\r\nS2:NETID", 0)] {
+        let link = FakeLink::new();
+        link.modem().garbles = Some((right, "S1:NETID"));
+        assert_eq!(write_modem(&link, &[("NETID", 7)], None).await.is_ok(), saves == 1, "{right}");
+        assert_eq!(link.modem().saves, saves);
+        let info = read_modem(&link, false).await.unwrap();
+        assert_eq!((info.settings["SERIAL_SPEED"], info.settings["NETID"]), (57, if saves == 1 { 7 } else { 25 }));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn asks_again_for_a_key_that_got_lost() {
+    let link = FakeLink::new();
+    let key = link.modem().key.clone();
+    link.modem().garbles = Some(("00112233", "0011223"));
+    assert!(read_modem(&link, true).await.unwrap().has_key(&key));
 }
 
 #[tokio::test(start_paused = true)]
